@@ -410,10 +410,30 @@ var payload = new
 | `client.py` | 测试客户端 |
 | `config.json` | 服务端唯一配置（工作目录下读取；`models` 别名表 + `workpieces` 配对表 + `count_error` / `interval_error` 复检规则 + `default_model`，无命令行参数） |
 | `examples/` | 报文示例：`request_base64.json`、`request_share_dir.json`、`response_success.json`、`response_failure.json`（仅对照用，运行时不读取） |
-| `requirements.txt` | 依赖：`pillow`（必装）、`ultralytics`（可选） |
+| `requirements.txt` | 依赖：`pillow`（必装）、`ultralytics`（仅源码运行真实模型时需要；打包后的 exe 已内置） |
 | `tests/` | pytest 用例：请求校验、装图与大小限制、配置校验、型号路由、缺陷复检、日志保留 |
 | `README.md` | 完整代码逻辑说明 |
 | `USAGE.md` | 本手册 |
 | `shared/` | 服务端共享盘根目录（运行时生成） |
 | `log/` | 运行日志目录（运行时生成，`YYYYMMDD.log`，最多 30 个文件） |
 | `test_images/` | 客户端测试图输出目录（运行时生成） |
+
+## 12. 打包移植（PyInstaller）
+
+目标机器不装 Python/conda 时，用 PyInstaller 把服务打成独立目录：
+
+```bash
+# 1) 构建环境装好运行时依赖与构建工具（本机 Python 3.11 / conda dl26）
+pip install "D:\m_code\ultralytics-main" pyinstaller   # 本地源码装 ultralytics，不要从 PyPI 装
+
+# 2) 在 shimada-predict-service 目录下构建
+D:\Miniconda3\envs\dl26\python.exe -m PyInstaller server.spec --noconfirm
+```
+
+- 构建必须使用**已经装了 ultralytics 的解释器**：PyInstaller 只会打进当前解释器里能 import 的包，构建环境缺 ultralytics 时打出的 exe 到目标机就会报 `ModuleNotFoundError`。
+- `server.spec` 用 `collect_all('ultralytics')` 收集全部子模块与 `cfg/*.yaml`，并 `copy_metadata('ultralytics' / 'torchvision')`（`ultralytics` 导入时要读 torchvision 版本号）；torch / torchvision / opencv 由 PyInstaller 钩子自动收集。`*.spec` 被仓库根 `.gitignore` 忽略，所以本 spec 是用 `git add -f` 强制跟踪的，改完记得同样处理。
+- 产物 `dist/server/`（约 4.9GB，含 CUDA 版 torch）里 `server.exe` 启动后按**同目录** `config.json` 运行，日志写同目录 `log/`，目标机器无需 Python 环境。
+- 权重文件**不打进包内**：`models[].path` 要么写目标机上的绝对路径，要么把 `.pt` 放进 `server/` 用相对路径（如 `"models/best.pt"`）。
+- 目标机没有 NVIDIA GPU 时把 `device` 改成 `"cpu"`（包内 torch 为 cu118，CPU 可运行，只是慢）。
+- 分发前压缩：`7z a -t7z -mx=5 server.7z server`（约 1.6GB）；`build/`、`dist/` 已被仓库 `.gitignore` 忽略，不随代码提交（`server.spec` 例外，见上）。
+- 构建环境缺少 `ultralytics` 时，exe 启动加载模型会报 `ModuleNotFoundError: No module named 'ultralytics'`——这正是旧包在目标机缺依赖的原因。
