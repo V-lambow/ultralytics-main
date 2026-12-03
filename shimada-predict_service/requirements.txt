@@ -1,3 +1,4 @@
 pillow>=9.0
-# 仅源码运行且启用真实模型时安装；打包后的 server.exe 已内置 ultralytics/torch/opencv
+# 仅源码运行且启用真实模型时安装；打包后的 server.exe 已内置 ultralytics/torch/opencv/einops
 # ultralytics>=8.0
+# einops  # 本仓库 ultralytics 分支的 cpa_arch 模块需要

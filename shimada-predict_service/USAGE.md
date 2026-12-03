@@ -423,17 +423,44 @@ var payload = new
 目标机器不装 Python/conda 时，用 PyInstaller 把服务打成独立目录：
 
 ```bash
-# 1) 构建环境装好运行时依赖与构建工具（本机 Python 3.11 / conda dl26）
-pip install "D:\m_code\ultralytics-main" pyinstaller   # 本地源码装 ultralytics，不要从 PyPI 装
+# 1) 专用构建环境（Python 3.11）；必须屏蔽用户级 site-packages
+conda create -p C:\conda_envs\pack26 python=3.11 -y
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONPATH = ''
 
-# 2) 在 shimada-predict-service 目录下构建
-D:\Miniconda3\envs\dl26\python.exe -m PyInstaller server.spec --noconfirm
+# 2) cu128 版 torch/torchvision（见下方「CUDA 架构」）
+C:\conda_envs\pack26\python.exe -m pip install `
+    --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple `
+    torch==2.7.1+cu128 torchvision==0.22.1+cu128
+
+# 2b) 访问不了 download.pytorch.org（国内常见）时改用镜像，--no-deps 防止镜像缺依赖
+C:\conda_envs\pack26\python.exe -m pip install --force-reinstall --no-deps `
+    -f https://mirrors.aliyun.com/pytorch-wheels/cu128/ `
+    torch==2.7.1+cu128 torchvision==0.22.1+cu128
+
+# 3) ultralytics 用本地源码，再加打包工具
+C:\conda_envs\pack26\python.exe -m pip install "D:\m_code\ultralytics-main" pyinstaller
+# 本仓库的 ultralytics 分支含自定义模块（nn/modules/cpa_arch.py），需额外装 einops
+C:\conda_envs\pack26\python.exe -m pip install einops
+
+# 4) 在 shimada-predict-service 目录下构建
+C:\conda_envs\pack26\python.exe -m PyInstaller server.spec --noconfirm
 ```
 
+- **必须显式钉 `+cu128`**：PyPI 上 `torch==2.7.1` 是纯 CPU 轮子，而 PEP 440 里 `2.7.1+cu128` 才算「更高版本」，
+  写成 `torch==2.7.1` 时 pip 很可能装成 `2.7.1+cpu`（`torch.version.cuda` 为 `None`、`get_arch_list()` 为空），打包出来就是 CPU 版。
+- **CUDA 架构必须匹配目标显卡**：包内 torch 的 `torch.cuda.get_arch_list()` 决定能跑哪些卡。
+  cu118 只编译到 `sm_90`，RTX 50 系（Blackwell，`sm_120`）会报
+  `NVIDIA GeForce RTX 5060 with CUDA capability sm_120 is not compatible with the current PyTorch installation`；
+  必须用 **cu128 及以上**的 torch 重新打包。构建后先自检：
+  `python -c "import torch;print(torch.version.cuda, torch.cuda.get_arch_list())"`，输出里要有 `sm_120`。
+- 目标机驱动需支持 CUDA 12.8（NVIDIA 驱动 ≥ 570.xx）；驱动太老会报 `CUDA driver version is insufficient`。
+- **`PYTHONNOUSERSITE=1` 不能省**：Windows 上 Python 3.11 的用户级 site-packages（`%APPDATA%\Python\Python311\site-packages`）
+  在 `sys.path` 里排在环境 site-packages 之前，里面若有旧版 cu118 torch，会盖掉新环境里的 cu128。
 - 构建必须使用**已经装了 ultralytics 的解释器**：PyInstaller 只会打进当前解释器里能 import 的包，构建环境缺 ultralytics 时打出的 exe 到目标机就会报 `ModuleNotFoundError`。
 - `server.spec` 用 `collect_all('ultralytics')` 收集全部子模块与 `cfg/*.yaml`，并 `copy_metadata('ultralytics' / 'torchvision')`（`ultralytics` 导入时要读 torchvision 版本号）；torch / torchvision / opencv 由 PyInstaller 钩子自动收集。`*.spec` 被仓库根 `.gitignore` 忽略，所以本 spec 是用 `git add -f` 强制跟踪的，改完记得同样处理。
-- 产物 `dist/server/`（约 4.9GB，含 CUDA 版 torch）里 `server.exe` 启动后按**同目录** `config.json` 运行，日志写同目录 `log/`，目标机器无需 Python 环境。
+- 产物 `dist/server/`（约 5GB，含 CUDA 版 torch）里 `server.exe` 启动后按**同目录** `config.json` 运行，日志写同目录 `log/`，目标机器无需 Python 环境。
 - 权重文件**不打进包内**：`models[].path` 要么写目标机上的绝对路径，要么把 `.pt` 放进 `server/` 用相对路径（如 `"models/best.pt"`）。
-- 目标机没有 NVIDIA GPU 时把 `device` 改成 `"cpu"`（包内 torch 为 cu118，CPU 可运行，只是慢）。
-- 分发前压缩：`7z a -t7z -mx=5 server.7z server`（约 1.6GB）；`build/`、`dist/` 已被仓库 `.gitignore` 忽略，不随代码提交（`server.spec` 例外，见上）。
+- 目标机没有 NVIDIA GPU 时把 `device` 改成 `"cpu"`（包内 torch 带 CUDA，CPU 也可运行，只是慢）。
+- 分发前压缩：`7z a -t7z -mx=5 server.7z server`（cu128 包约 2.0GB，cu118 包约 1.6GB）；`build/`、`dist/` 已被仓库 `.gitignore` 忽略，不随代码提交（`server.spec` 例外，见上）。
 - 构建环境缺少 `ultralytics` 时，exe 启动加载模型会报 `ModuleNotFoundError: No module named 'ultralytics'`——这正是旧包在目标机缺依赖的原因。
