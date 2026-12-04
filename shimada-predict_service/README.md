@@ -548,6 +548,22 @@ def resolveHandles(fileNames):
 - `label_name` 必须是模型实际输出的类别名（YOLO 取 `result.names`，如 `sticker` / `ink`）；写错不会报错，只会因为计数为 0 而持续命中个数检查（或永不命中间距检查）。
 - 阈值是业务参数：示例值仅用于演示，按工件实测调整；改规则只需改 `config.json` 并重启。
 
+### 4.9 输出屏蔽（`block_tags`）
+
+```json
+"block_tags": ["ink", "glue"]
+```
+
+| 键 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `block_tags` | array | `[]` | 不输出的缺陷类型列表，元素与 `results[].code` 精确匹配（区分大小写） |
+
+- 执行位置：`applyChecks` 之后、补 `file_name` 之前，`results` 里 `code` 命中的条目直接丢弃；`data.results` 与 `[RESP] defects=` 统计都只剩未屏蔽的条目。
+- **只影响输出，不影响复检**：被屏蔽的类别仍参与 `count_error` / `interval_error` 统计。如果连复检也要忽略它，请修改规则的 `label_name` 或把规则置 `null`。
+- 规则生成的 `count_error` / `interval_error` 同样可以被屏蔽（写进数组即可）。
+- 校验：必须是字符串数组、元素非空、不允许重复，否则启动报错退出；启动日志带 `block_tags=ink,glue`（空数组打印 `-`）。
+- 典型用法：模型有稳定误检的类别（如背景纹理被判成 `ink`），不想让它出现在 `results` 里，也不想改模型。
+
 ---
 
 ## 5. client.py 代码逻辑

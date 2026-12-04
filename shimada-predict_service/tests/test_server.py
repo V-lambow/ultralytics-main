@@ -51,14 +51,19 @@ def writeConfig(cfg):
     Path("config.json").write_text(json.dumps(cfg), encoding="utf-8")
 
 
-def useFakeModels(monkeypatch, aliases, workpieces=None, default=None):
+def useFakeModels(monkeypatch, aliases, workpieces=None, default=None, block_tags=None):
     models = {alias: FakeEngine(alias) for alias in aliases}
     monkeypatch.setattr(server, "g_models", models)
     monkeypatch.setattr(server, "g_defaultModel", default or aliases[0])
     monkeypatch.setattr(
         server,
         "g_config",
-        SimpleNamespace(workpieces=workpieces or {}, count_error=None, interval_error=None),
+        SimpleNamespace(
+            workpieces=workpieces or {},
+            count_error=None,
+            interval_error=None,
+            block_tags=set(block_tags or ()),
+        ),
     )
     return models
 
@@ -258,6 +263,31 @@ def testLoadConfigRejectsEmptyWorkpieceList():
         server.loadConfig()
 
 
+def testLoadConfigBlockTags():
+    writeConfig({"models": {"default": {"path": None}}, "block_tags": ["ink", "glue"]})
+    assert server.loadConfig().block_tags == {"ink", "glue"}
+
+
+def testLoadConfigBlockTagsDefaultEmpty():
+    writeConfig({"models": {"default": {"path": None}}})
+    assert server.loadConfig().block_tags == set()
+
+
+@pytest.mark.parametrize(
+    ("tags", "match"),
+    [
+        ("ink", "block_tags must be a json array"),
+        ([""], "entries must be non-empty strings"),
+        ([1], "entries must be non-empty strings"),
+        (["ink", "ink"], "lists 'ink' more than once"),
+    ],
+)
+def testLoadConfigRejectsBadBlockTags(tags, match):
+    writeConfig({"models": {"default": {"path": None}}, "block_tags": tags})
+    with pytest.raises(SystemExit, match=match):
+        server.loadConfig()
+
+
 def testLoadConfigCountErrorRule():
     writeConfig(
         {
@@ -401,6 +431,24 @@ def testProcessRequestRunsEveryModelPerImageInOrder(monkeypatch):
     assert [d["file_name"] for d in resp["data"]["results"]] == ["one.jpg", "one.jpg", "two.jpg", "two.jpg"]
     assert elapsedMs >= 0.0
     assert models["a"].alias == "a"
+
+
+def testProcessRequestDropsBlockedDefectCodes(monkeypatch):
+    useFakeModels(monkeypatch, ["a", "b"], workpieces={"A100": ["a", "b"]}, block_tags=["b"])
+    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "A100")
+    monkeypatch.setattr(server, "loadImages", lambda req: ([("one.jpg", b"1", 8, 8)], server.kOk))
+    resp, _ = server.processRequest(baseRequest())
+    assert [d["code"] for d in resp["data"]["results"]] == ["a"]
+    assert resp["data"]["results"][0]["file_name"] == "one.jpg"
+
+
+def testProcessRequestBlockedLabelStillFeedsChecks(monkeypatch):
+    useFakeModels(monkeypatch, ["a"], workpieces={"A100": ["a"]}, block_tags=["a"])
+    server.g_config.count_error = {"label_name": "a", "low": 2, "high": 2}
+    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "A100")
+    monkeypatch.setattr(server, "loadImages", lambda req: ([("one.jpg", b"1", 8, 8)], server.kOk))
+    resp, _ = server.processRequest(baseRequest())
+    assert [d["code"] for d in resp["data"]["results"]] == ["count_error"]
 
 
 def testProcessRequestRejectsUnknownWorkpieceBeforeLoadingImages(monkeypatch):

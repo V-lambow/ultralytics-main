@@ -41,6 +41,7 @@ kLogRetention = 30
 kLogFilePattern = re.compile(r"^\d{8}\.log$")
 kCountErrorCode = "count_error"
 kIntervalErrorCode = "interval_error"
+kBlockTagsKey = "block_tags"
 kCheckKeys = {
     kCountErrorCode: ("label_name", "proper_count"),
     kIntervalErrorCode: ("label_name", "proper_interval", "edgedistORcenterdist"),
@@ -57,6 +58,7 @@ kDefaultConfig = {
     "share_root": "./shared",
     kCountErrorCode: None,
     kIntervalErrorCode: None,
+    kBlockTagsKey: [],
 }
 
 g_config = None
@@ -453,6 +455,7 @@ def processRequest(req):
             with g_inferLock:
                 imageResults.extend(handle.predict(pixels, name, width, height))
         applyChecks(imageResults, name)
+        imageResults = [d for d in imageResults if d.get("code") not in g_config.block_tags]
         for d in imageResults:
             d["file_name"] = name
         allResults.extend(imageResults)
@@ -549,7 +552,18 @@ class DefectHandler(BaseHTTPRequestHandler):
 
 class Config:
     def __init__(
-        self, host, port, endpoint, device, models, default_model, workpieces, share_root, count_error, interval_error
+        self,
+        host,
+        port,
+        endpoint,
+        device,
+        models,
+        default_model,
+        workpieces,
+        share_root,
+        count_error,
+        interval_error,
+        block_tags,
     ):
         self.host = host
         self.port = port
@@ -561,6 +575,7 @@ class Config:
         self.share_root = share_root
         self.count_error = count_error
         self.interval_error = interval_error
+        self.block_tags = block_tags
 
 
 def loadModels(path, models):
@@ -648,6 +663,20 @@ def loadCheckRule(path, key, rule):
     return loaded
 
 
+def loadBlockTags(path, tags):
+    """Validate block_tags, returning the set of defect codes that must not appear in the response."""
+    if not isinstance(tags, list):
+        raise SystemExit(f"config file {path}: {kBlockTagsKey} must be a json array of defect codes")
+    loaded = []
+    for tag in tags:
+        if not isinstance(tag, str) or not tag.strip():
+            raise SystemExit(f"config file {path}: {kBlockTagsKey} entries must be non-empty strings")
+        if tag in loaded:
+            raise SystemExit(f"config file {path}: {kBlockTagsKey} lists {tag!r} more than once")
+        loaded.append(tag)
+    return set(loaded)
+
+
 def loadConfig():
     path = os.path.join(os.getcwd(), kConfigFileName)
     try:
@@ -691,8 +720,19 @@ def loadConfig():
         raise SystemExit(f"config file {path}: share_root must be a non-empty string")
     countError = loadCheckRule(path, kCountErrorCode, cfg[kCountErrorCode])
     intervalError = loadCheckRule(path, kIntervalErrorCode, cfg[kIntervalErrorCode])
+    blockTags = loadBlockTags(path, cfg[kBlockTagsKey])
     return Config(
-        host, port, endpoint, device, models, defaultModel, workpieces, shareRoot, countError, intervalError
+        host,
+        port,
+        endpoint,
+        device,
+        models,
+        defaultModel,
+        workpieces,
+        shareRoot,
+        countError,
+        intervalError,
+        blockTags,
     )
 
 
@@ -729,7 +769,8 @@ def main():
         f"[SERVICE] starting | config={os.path.join(os.getcwd(), kConfigFileName)} "
         f"endpoint=http://{g_config.host}:{g_config.port}{g_config.endpoint} "
         f"default_model={g_config.default_model} device={g_config.device} "
-        f"share_root={os.path.abspath(g_config.share_root)}"
+        f"share_root={os.path.abspath(g_config.share_root)} "
+        f"block_tags={','.join(sorted(g_config.block_tags)) or '-'}"
     )
     g_defaultModel = g_config.default_model
     g_models = buildModels(g_config)

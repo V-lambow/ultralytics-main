@@ -95,7 +95,7 @@ defects     : 2
 
 ### 4.1 服务端配置 `config.json`
 
-`server.py` **不接收命令行参数**，启动时只读工作目录（`os.getcwd()`）下的 `config.json`，必须是 UTF-8 编码的 JSON 对象。10 个键**全部可选**，缺省值如下：
+`server.py` **不接收命令行参数**，启动时只读工作目录（`os.getcwd()`）下的 `config.json`，必须是 UTF-8 编码的 JSON 对象。11 个键**全部可选**，缺省值如下：
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
@@ -108,7 +108,8 @@ defects     : 2
 | `workpieces` | object | `{}` | 工件型号 → 模型别名数组的**配对表**，决定某型号跑哪些模型；不影响模型加载，见下 |
 | `count_error` | object / null | `null` | 个数复检规则：`label_name` + `proper_count: [min, max]`，超出即追加 `count_error` 缺陷 |
 | `interval_error` | object / null | `null` | 间距复检规则：`label_name` + `proper_interval: [min, max]` + `edgedistORcenterdist`（true=边缘间距，false=中心距），超出即追加 `interval_error` 缺陷 |
-| `share_root` | string | `"./shared"` | 共享盘根目录（客户端 `relative_dir` 的基准），启动时自动创建 |
+| `share_root` | string | `"./shared"` | 共享盘根目录（客户端 `relative_dir` 的基准），启动时自动创建；**可写绝对路径或 UNC**（如 `D:\share`、`\\server\share`），相对路径按工作目录解析 |
+| `block_tags` | array | `[]` | 不输出的缺陷类型：`results[]` 里 `code` 命中数组的元素直接丢弃；只影响输出，仍参与复检统计 |
 
 `models` 的每个条目：
 
