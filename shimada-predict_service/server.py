@@ -225,7 +225,7 @@ def validateRequest(req):
         return kInvalidParam
     if any(not n.strip() or not kImageNamePattern.match(n) for n in fileNames):
         return kInvalidImageName
-    hasBase64 = "images_base64" in req
+    hasBase64 = req.get("images_base64") is not None
     hasDir = "relative_dir" in req
     if hasBase64 and hasDir:
         return kInvalidParam
@@ -247,8 +247,9 @@ def validateRequest(req):
 def loadImages(req):
     fileNames = req["file_names"]
     loaded = []
-    if "images_base64" in req:
-        for name, b64Data in zip(fileNames, req["images_base64"]):
+    images = req.get("images_base64")
+    if images is not None:
+        for name, b64Data in zip(fileNames, images):
             try:
                 data = base64.b64decode(b64Data, validate=True)
             except (binascii.Error, ValueError):
@@ -518,7 +519,7 @@ class DefectHandler(BaseHTTPRequestHandler):
             logLine("[RESP] [错误] [ng] request body is not valid utf-8 json")
             self.sendJson(makeError(kInvalidParam, "request body is not valid utf-8 json"))
             return
-        mode = "base64" if isinstance(req, dict) and "images_base64" in req else "share_dir"
+        mode = "base64" if isinstance(req, dict) and req.get("images_base64") is not None else "share_dir"
         jobInfo = req.get("job_id", "?") if isinstance(req, dict) else "?"
         sampleInfo = req.get("sample_id", "?") if isinstance(req, dict) else "?"
         poseInfo = req.get("pose_id", "") if isinstance(req, dict) else ""

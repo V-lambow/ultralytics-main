@@ -266,6 +266,8 @@ python client.py send-path --dir demo --files S00001_C01_P01_L0_20260211103015.j
 
 安全机制：`relative_dir` 含 `..` 逃出共享根会被拒绝（-1003），文件不存在返回 -1004。
 
+报文兼容：客户端固定带 `"images_base64": null` 表示"本次走共享盘"也可以，服务端按 `relative_dir` 读图，不会因两个字段并存报 -1002；`[REQ]` 日志里 `mode=share_dir`。
+
 ## 6. 真实模型模式
 
 在 `config.json` 的 `models` 里给别名配权重路径（`path`），`device` 统一写在顶层；再重启服务：

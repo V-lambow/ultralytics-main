@@ -5,6 +5,7 @@
     "file_names": [
         "S00001_C01_P01_L0_20261119103015.jpg"
     ],
+    "images_base64": null,
     "relative_dir": "2021111093056/Original/S00001/",
     "ext_params": {
         "client": "shimada-test-client"

@@ -105,6 +105,8 @@ class FakeEngine:
         ({"file_names": ["a|b.jpg"]}, server.kInvalidImageName),
         ({"relative_dir": "demo"}, server.kInvalidParam),
         ({"images_base64": None}, server.kInvalidParam),
+        ({"images_base64": None, "relative_dir": "demo"}, server.kOk),
+        ({"images_base64": "x", "relative_dir": "demo"}, server.kInvalidParam),
         ({"images_base64": []}, server.kInvalidParam),
         ({"images_base64": [""]}, server.kImageNotFound),
         ({"images_base64": [1]}, server.kImageNotFound),
@@ -170,6 +172,15 @@ def testLoadImagesShareDir(monkeypatch, pngBytes, isolatedCwd):
     (isolatedCwd / "a.jpg").write_bytes(pngBytes)
     monkeypatch.setattr(server, "g_config", SimpleNamespace(share_root=str(isolatedCwd)))
     images, code = server.loadImages({"file_names": ["a.jpg"], "relative_dir": "."})
+    assert code == server.kOk
+    assert images[0][0] == "a.jpg"
+
+
+def testLoadImagesShareDirAcceptsNullBase64(monkeypatch, pngBytes, isolatedCwd):
+    # Clients send "images_base64": null to mean "read from relative_dir".
+    (isolatedCwd / "a.jpg").write_bytes(pngBytes)
+    monkeypatch.setattr(server, "g_config", SimpleNamespace(share_root=str(isolatedCwd)))
+    images, code = server.loadImages({"file_names": ["a.jpg"], "images_base64": None, "relative_dir": "."})
     assert code == server.kOk
     assert images[0][0] == "a.jpg"
 
@@ -440,6 +451,15 @@ def testProcessRequestDropsBlockedDefectCodes(monkeypatch):
     resp, _ = server.processRequest(baseRequest())
     assert [d["code"] for d in resp["data"]["results"]] == ["a"]
     assert resp["data"]["results"][0]["file_name"] == "one.jpg"
+
+
+def testProcessRequestShareDirWithNullBase64(monkeypatch, pngBytes, isolatedCwd):
+    useFakeModels(monkeypatch, ["a"])
+    server.g_config.share_root = str(isolatedCwd)
+    (isolatedCwd / "a.jpg").write_bytes(pngBytes)
+    resp, _ = server.processRequest(baseRequest(images_base64=None, relative_dir="."))
+    assert resp["error_code"] == server.kOk
+    assert [d["code"] for d in resp["data"]["results"]] == ["a"]
 
 
 def testProcessRequestBlockedLabelStillFeedsChecks(monkeypatch):

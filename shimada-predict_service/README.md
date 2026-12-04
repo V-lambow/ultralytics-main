@@ -200,11 +200,13 @@ Connection: close
 | `sample_id` | string | 是 | 非空；工件/样本编号 |
 | `pose_id` | string | 建议 | 位姿编号；缺省时响应回传 `""` |
 | `file_names` | string[] | 是 | 非空数组；每个元素仅是文件名（不含路径），需匹配白名单 `^[\w\-. ]+\.(jpg|jpeg|png|bmp|tif|tiff)$`（忽略大小写）；响应中按请求顺序回传。**第一个文件名是型号解析的输入**（§4.6） |
-| `images_base64` | string[] | 二选一 | 与 `file_names` **等长且一一对应**；标准 Base64 文本（建议含 padding）；空串按 -1004 处理 |
-| `relative_dir` | string | 二选一 | 相对服务端 `share_root` 的目录，含 `..` 越界 → -1003；与 `images_base64` 互斥，并存 → -1002，均缺 → -1002 |
+| `images_base64` | string[] | 二选一 | 与 `file_names` **等长且一一对应**；标准 Base64 文本（建议含 padding）；空串按 -1004 处理；**显式传 `null` 等价于不传**，表示走 `relative_dir` |
+| `relative_dir` | string | 二选一 | 相对服务端 `share_root` 的目录，含 `..` 越界 → -1003；与 `images_base64`（非 `null`）互斥，并存 → -1002；两者都不给 → -1002 |
 | `ext_params` | object | 否 | 业务扩展参数，服务端不解析、不回传 |
 
 两种传图方式的完整报文示例见 [`examples/request_base64.json`](examples/request_base64.json) 与 [`examples/request_share_dir.json`](examples/request_share_dir.json)（示例仅用于对照字段，运行时不读取）。
+
+`images_base64` 允许为 `null`：客户端固定带这个字段、但用 `null` 表示"本次走共享盘"时，服务端按 `relative_dir` 读取，不会报 -1002；`[REQ]` 日志里的 `mode` 也会记为 `share_dir`。除 `null` 和数组以外的类型（字符串、对象等）仍按 -1002 拒绝。
 
 ### 1.5 响应字段说明
 
