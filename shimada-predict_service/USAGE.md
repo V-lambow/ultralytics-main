@@ -39,14 +39,15 @@ python server.py
 启动输出（同时写入 `log/YYYYMMDD.log`）：
 
 ```
-2026-11-23 11:38:28 [SERVICE] starting | config=D:\...\shimada-predict_service\config.json endpoint=http://127.0.0.1:9000/image_defect default_model=default device=None share_root=D:\...\shimada-predict_service\shared
+2026-11-23 11:38:28 [SERVICE] starting | config=D:\...\shimada-predict_service\config.json endpoint=http://127.0.0.1:9000/image_defect default_model=default device=None share_root=D:\...\shimada-predict_service\shared block_tags=-
 2026-11-23 11:38:28 [MODEL] loaded | alias=default path=None engine=mock conf=0.25
-2026-11-23 11:38:28 [WORKPIECE] A100 -> default
+2026-11-23 11:38:28 [PRODUCT] A100 -> default
+2026-11-23 11:38:28 [CHECK] rule | sticker count | labels=sticker,bad_sticker expected=request.length codes=over_sticker/missing_sticker
 2026-11-23 11:38:28 [SERVICE] started | pid=7800 log=D:\...\shimada-predict_service\log
 Press Ctrl+C to stop.
 ```
 
-每个别名一行 `[MODEL] loaded`：`engine=mock`（`path` 为 `null`）或 `engine=yolo` + 权重路径；每个型号再一行 `[WORKPIECE] 型号 -> 别名, 别名`。配置多个模型时这里会列出全部。
+每个别名一行 `[MODEL] loaded`：`engine=mock`（`path` 为 `null`）或 `engine=yolo` + 权重路径；每个 `product_type` 再一行 `[PRODUCT] 型号 -> 别名, 别名`。配置多个模型时这里会列出全部。
 
 配置有问题（文件缺失、键名拼错、类型/范围不对）会写一行 `[SERVICE] [错误] [ng] <原因>` 并以退出码 1 结束，**不会打开端口**，客户端这时只会看到 `connection failed`。
 
@@ -71,7 +72,7 @@ python client.py send-base64 --images test_images\S00001_C01_P01_L0_XXXXXXXXXXXX
 python -m pytest tests -q
 ```
 
-请求里不含 `model` / `workpiece` 字段：服务端按文件名解析型号（规则未定，见 §4.1 的 `workpieces`），再查配对表决定跑哪些模型。
+请求里不含 `model` 字段：服务端读请求的 `product_type`（可省略，省略时回落 `default_model`），再查 `workpieces` 配对表决定跑哪些模型；`length` 可选，用于 sticker 个数复检（见 §4.1）。
 
 `send-base64` 成功输出示例：
 
@@ -95,7 +96,7 @@ defects     : 2
 
 ### 4.1 服务端配置 `config.json`
 
-`server.py` **不接收命令行参数**，启动时只读工作目录（`os.getcwd()`）下的 `config.json`，必须是 UTF-8 编码的 JSON 对象。11 个键**全部可选**，缺省值如下：
+`server.py` **不接收命令行参数**，启动时只读工作目录（`os.getcwd()`）下的 `config.json`，必须是 UTF-8 编码的 JSON 对象。10 个键**全部可选**，缺省值如下：
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
@@ -104,9 +105,8 @@ defects     : 2
 | `endpoint` | string | `"/image_defect"` | 接口路径，必须以 `/` 开头且不含空白 |
 | `device` | string / int / null | `null` | 推理设备，如 `"cpu"`、`0`；**所有模型统一使用**；`null` 交给 ultralytics 自选 |
 | `models` | object | `{"default": {"path": null}}` | 模型别名表，键即别名；每个值只能有 `path` 和 `conf` 两个字段，见下 |
-| `default_model` | string / null | `null` | 型号解析失败时的回落别名；省略时仅当 `models` 只有一项才自动取它，多项必须显式指定 |
-| `workpieces` | object | `{}` | 工件型号 → 模型别名数组的**配对表**，决定某型号跑哪些模型；不影响模型加载，见下 |
-| `count_error` | object / null | `null` | 个数复检规则：`label_name` + `proper_count: [min, max]`，超出即追加 `count_error` 缺陷 |
+| `default_model` | string / null | `null` | 型号缺失/未知时的回落别名；省略时仅当 `models` 只有一项才自动取它，多项必须显式指定 |
+| `workpieces` | object | `{}` | `product_type` → 模型别名数组的**配对表**，决定某型号跑哪些模型；不影响模型加载，见下 |
 | `interval_error` | object / null | `null` | 间距复检规则：`label_name` + `proper_interval: [min, max]` + `edgedistORcenterdist`（true=边缘间距，false=中心距），超出即追加 `interval_error` 缺陷 |
 | `share_root` | string | `"./shared"` | 共享盘根目录（客户端 `relative_dir` 的基准），启动时自动创建；**可写绝对路径或 UNC**（如 `D:\share`、`\\server\share`），相对路径按工作目录解析 |
 | `block_tags` | array | `[]` | 不输出的缺陷类型：`results[]` 里 `code` 命中数组的元素直接丢弃；只影响输出，仍参与复检统计 |
@@ -120,32 +120,22 @@ defects     : 2
 
 别名限制为 `^[A-Za-z0-9_.-]{1,64}$`（会进日志，所以不允许中文/空格/引号）。
 
-`workpieces` 的每个条目是"型号 → 模型别名数组"：
+`workpieces` 的每个条目是"`product_type` → 模型别名数组"：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| 型号（键） | string | 工件型号编号，`^\S{1,64}$`（不含空白，最长 64 字符） |
+| 型号（键） | string | 请求里的 `product_type`，`^\S{1,64}$`（不含空白，最长 64 字符） |
 | 模型别名数组（值） | string[] | 非空数组，元素必须是 `models` 里已存在的别名；**顺序即业务调用顺序**，同一型号内不能重复 |
 
-配对表只决定"这个型号要跑哪些模型"，**不影响加载**：启动时仍然把 `models` 里所有别名全部加载。业务代码用 `workpieceModels(型号)` 取引擎句柄列表（未知型号返回 `None`）。
+配对表只决定"这个型号要跑哪些模型"，**不影响加载**：启动时仍然把 `models` 里所有别名全部加载。业务代码用 `productModels(型号)` 取引擎句柄列表（未知型号返回 `None`）。
 
-型号来源是**请求里的文件名**：`parseWorkpiece(file_names[0])` 从文件名解析型号。目前解析规则与型号清单都未定，函数留空返回 `None`（代码里有 `TODO`），此时服务端回落 `default_model` 跑单模型，行为与之前一致。规则确定后只改 `parseWorkpiece` 一个函数即可，配对表、多模型执行、日志都已就绪。
+型号来源是**请求字段 `product_type`**：`resolveHandles(req)` 读取后查表；字段省略、为空或不在表内时回落 `default_model` 跑单模型，**不报错**。这样旧客户端（不带型号）仍可正常工作。
 
-两项**缺陷复检规则**（可选，全局生效）：
+**sticker 个数复检**由请求字段 `length` 驱动，不在 `config.json` 里配置：`length` 缺省或 `null` 时跳过；提供时要求 ≥0 整数。实际 `sticker` + `bad_sticker` 个数大于声明值追加 `over_sticker`，小于追加 `missing_sticker`，两条规则条目的 `length` 字段都填实际个数。
 
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `count_error.label_name` | string | 要计数的类别码，与 `results[].code` 精确匹配（区分大小写） |
-| `count_error.proper_count` | `[min, max]` | 允许个数的闭区间；该图该类目标数超出范围即追加一条 `code=count_error` |
-| `interval_error.label_name` | string | 要测距的类别码 |
-| `interval_error.proper_interval` | `[min, max]` | 允许间距的闭区间，单位像素 |
-| `interval_error.edgedistORcenterdist` | bool | `true` = 两框最近边缘间距（重叠按 0）；`false` = 两框中心点距离 |
+**间距复检规则**（可选，全局生效）：
 
 ```json
-"count_error": {
-    "label_name": "sticker",
-    "proper_count": [1, 2]
-},
 "interval_error": {
     "label_name": "sticker",
     "proper_interval": [50, 1000],
@@ -153,11 +143,12 @@ defects     : 2
 }
 ```
 
-- 每张图的所有模型结果合并后复检，命中只往 `results` 追加条目，`error_code` 仍为 0；多图逐张独立判定。
-- `count_error` 无区域：`area/length/volume=0`，`box/polygon/defect_raw` 均为 `[]`。
+- `interval_error` 每张图的所有模型结果合并后复检，命中只往 `results` 追加 `code=interval_error` 条目，`error_code` 仍为 0；多图逐张独立判定。
 - `interval_error` 给出超范围的两个 Target：`box` 是两者外接框，`defect_raw` 为 `[{code,score,box},{code,score,box}]`；同类目标两两组合，每对超范围各一条。
-- `label_name` 必须是模型实际输出的类别名（YOLO 用 `result.names`）；写错不会报错，但会持续命中个数检查/永不命中间距检查。
+- `label_name` 必须是模型实际输出的类别名（YOLO 用 `result.names`）；写错不会报错，但永不命中间距检查。
 - 阈值示例仅用于演示，按工件实测调整；改完重启服务生效。
+
+`over_sticker` / `missing_sticker`：`score=1.0`、`area/volume=0`、`box/polygon/defect_raw=[]`、`length=实际个数`。
 
 校验规则：**出现未知键直接报错退出**（顶层未知键、`models` 条目内未知键、复检规则内未知字段都拦，防止 `modle` 这类拼写错误或误以为支持按模型分卡）；类型/范围不对同样报错退出，错误信息带完整文件路径。
 
@@ -178,28 +169,26 @@ defects     : 2
         "A100": ["fd_v3", "seg_v1"],
         "B200": ["fd_v3"]
     },
-    "count_error": {
-        "label_name": "sticker",
-        "proper_count": [1, 2]
-    },
     "interval_error": {
         "label_name": "sticker",
         "proper_interval": [50, 1000],
         "edgedistORcenterdist": true
     },
+    "block_tags": [],
     "share_root": "./shared"
 }
 ```
 
-请求里**不带** `model` 字段，型号由服务端从文件名解析：
+请求里**不带** `model` 字段，型号由请求字段 `product_type` 指定：
 
 ```json
-{ "job_id": "J001", "sample_id": "S00001", "file_names": ["A100_C01_P01_L0_20261123103015.jpg"], "relative_dir": "demo/" }
+{ "job_id": "J001", "sample_id": "S00001", "product_type": "A100", "length": 49, "file_names": ["A100_C01_P01_L0_20261123103015.jpg"], "relative_dir": "demo/" }
 ```
 
-- 解析出型号后按 `workpieces` 跑该型号的全部模型，结果合并返回；响应按协议原样输出，**不额外回显型号/模型**。
-- 型号在表里查不到 → `-1002`（`error_msg` 为 `unknown workpiece: xxx`）。
-- 解析规则未定期间 `parseWorkpiece` 恒返回 `None`，走 `default_model` 单模型。想知道实际跑了哪些模型，看服务端 `[REQ] ... workpiece=... models=...` 日志。
+- 查到型号后按 `workpieces` 跑该型号的全部模型，结果合并返回；响应按协议原样输出，**不额外回显型号/模型**。
+- `product_type` 缺失、为空或不在表里 → 回落 `default_model`，**不会报错**（旧客户端兼容）。
+- 想知道实际跑了哪些模型，看服务端 `[REQ] ... product=... models=...` 日志；未知型号会保留原值。
+- `length` 缺省或 `null` 时不做 sticker 个数复检；提供时必须是 ≥0 整数。
 
 示例——共享盘指向映射盘（只写要改的键，其余走默认值）：
 
@@ -211,7 +200,7 @@ defects     : 2
 
 保存后**重启** `python server.py` 才生效：配置只在启动时读一次，运行期不重读，请求里没有任何字段能覆盖这些设置。
 
-校验规则补充：`models` 为空、模型条目含未知键（如误写 `device`）、`default_model` 指向不存在的别名、`workpieces` 引用了不存在的别名或同一型号内重复、型号键含空白、`count_error` / `interval_error` 字段不全或类型不对，都会启动即报错退出。
+校验规则补充：`models` 为空、模型条目含未知键（如误写 `device`）、`default_model` 指向不存在的别名、`workpieces` 引用了不存在的别名或同一型号内重复、型号键含空白、`interval_error` / `block_tags` 字段不全或类型不对，都会启动即报错退出。
 
 ### 4.2 客户端 client.py
 
@@ -224,6 +213,8 @@ defects     : 2
 | `--job-id` | 自动生成 | 任务号 |
 | `--sample-id` | `S00001` | 工件编号 |
 | `--pose-id` | `P01` | 位姿编号 |
+| `--product-type` | 不发送 | 型号，写入 `product_type` 用于路由；省略时服务端回落 `default_model` |
+| `--length` | 不发送 | 声明的 sticker 应有个数，写入 `length`；省略时跳过个数复检 |
 
 子命令：
 
@@ -237,8 +228,8 @@ defects     : 2
 示例：
 
 ```bash
-# 指定服务地址与工件号
-python client.py --url http://192.168.1.50:9000/image_defect --sample-id W2026001 send-base64
+# 指定服务地址与工件号（--product-type 决定跑哪些模型，--length 触发 sticker 计数检查）
+python client.py --url http://192.168.1.50:9000/image_defect --sample-id W2026001 --product-type A100 --length 49 send-base64
 
 # 多张图一起推理
 python client.py send-base64 --images a.jpg b.jpg
@@ -287,12 +278,12 @@ python server.py
 ```
 
 - 启动时**一次性加载全部别名**（fail-fast）：首次运行会自动下载 `yolo11n.pt`；任一权重路径写错/下载失败会在启动阶段就崩（进程不监听端口）。
-- 跑哪个模型由**文件名解析出的型号**决定：`workpieces` 把型号映射到 1~N 个别名，全部按顺序执行并合并结果。多个模型可以共存，启动日志会逐个列出。
-- 解析规则未定期间 `parseWorkpiece` 返回 `None`，回落 `default_model`（示例里是 `yolo11n`），因此现在仍能正常单模型推理。
+- 跑哪个模型由请求字段 **`product_type`** 决定：`workpieces` 把型号映射到 1~N 个别名，全部按顺序执行并合并结果。多个模型可以共存，启动日志会逐个列出。
+- `product_type` 缺失、为空或不在表内时回落 `default_model`（示例里是 `yolo11n`），因此不带型号的旧请求仍能正常单模型推理。
 - 检出框 `xyxy` 直接映射协议 `box`；类别名映射 `code`；置信度映射 `score`。
-- `area/length/volume` 目前是**框的占位值**（框面积/框长边），接入真实测量逻辑见 README §6。
+- `area/length/volume` 目前是**框的占位值**（框面积/框长边），接入真实测量逻辑见 README §6；`over_sticker` / `missing_sticker` 的 `length` 例外，填实际 sticker+bad_sticker 个数。
 - 无检出时 `results: []`，`error_code` 仍为 0 —— 这是正常业务结果。
-- `count_error` / `interval_error` 复检同样作用于模型输出：`label_name` 写模型实际类别名（如 `sticker` / `ink`），`proper_count` 是个数区间、`proper_interval` 是像素间距区间。
+- sticker 个数复检由请求 `length` 驱动；`interval_error` 复检由配置驱动：`label_name` 写模型实际类别名（如 `sticker` / `ink`），`proper_interval` 是像素间距区间。
 
 ## 7. 运行日志
 
@@ -310,14 +301,14 @@ python server.py
 
 ```
 2026-11-23 11:38:28 [REQ] received | job_id=J20261123113828838 sample_id=S00001 pose_id=P01 files=S00001_C01_P01_L0_20261123113828.jpg mode=share_dir
-2026-11-23 11:38:28 [RESP] [成功] [ok] job_id=J20261123113828838 sample_id=S00001 pose_id=P01 files=S00001_C01_P01_L0_20261123113828.jpg workpiece=- models=default defects=QJ:1,HS:1 total=2 elapsed=156.1ms
+2026-11-23 11:38:28 [RESP] [成功] [ok] job_id=J20261123113828838 sample_id=S00001 pose_id=P01 files=S00001_C01_P01_L0_20261123113828.jpg product=- models=default defects=QJ:1,HS:1 total=2 elapsed=156.1ms
 ```
 
 - `[成功] [ok]` 表示 `error_code=0`（`total=0` 也算成功，即无缺陷）；`[错误] [ng]` 表示任意非 0 错误码，后面跟 `error_code` / `error_msg`。
 - `defects=CODE:数量,...` 是该次响应中各缺陷代码的条数，`total` 是总条数，无缺陷时为 `defects=-`。
-- `workpiece` / `models` 是实际路由结果：解析规则未实现期间固定为 `workpiece=- models=<default_model>`；接入 `parseWorkpiece` 后显示解析出的型号及其全部别名。
-- 启动阶段另有 `[SERVICE]`（启动/停止/配置错误）、`[MODEL]`（每个别名的 `path`，yolo 模型还有一行 `warmup`）、`[WORKPIECE]`（配对表）、`[IMG]`（某张图被拒的原因：base64 非法、超字节/像素上限、解不开）几类行。
-- 启用了复检规则时：启动阶段每条规则一行 `[CHECK] rule | ...`；运行期每次命中一行 `[CHECK] [错误] [ng] file=... count_error ... count=... proper=[...]` 或 `... interval_error ... interval=... proper=[...] edgedistORcenterdist=...`，可据此核对阈值与实际值。
+- `product` / `models` 是实际路由结果：不带 `product_type` 时是 `product=- models=<default_model>`；未知型号保留请求原值，但 `models` 显示实际回落的默认模型。
+- 启动阶段另有 `[SERVICE]`（启动/停止/配置错误）、`[MODEL]`（每个别名的 `path`，yolo 模型还有一行 `warmup`）、`[PRODUCT]`（配对表）、`[CHECK]`（启用的规则）、`[IMG]`（某张图被拒的原因：base64 非法、超字节/像素上限、解不开）几类行。
+- 复检命中时运行期一行 `[CHECK] [错误] [ng] file=... over_sticker|missing_sticker count=... expected=...` 或 `... interval_error ... interval=... proper=[...] edgedistORcenterdist=...`，可据此核对实际值。
 - 请求过多时闸门会直接拒绝（`-1001`，`error_msg` 为"系统繁忙：并发请求过多，请稍后重试"），日志同样有 `[REQ]` / `[RESP]` 两行，可据此判断是过载而不是代码错误。
 - 只记录文件名，不记录图片内容、base64 或 `relative_dir`。
 
@@ -329,7 +320,7 @@ python server.py
 |---|---|---|
 | 0 | `OK` | 推理成功（`results` 可为空 = 无缺陷） |
 | -1001 | 系统错误：未知错误 | 服务端内部异常，看 `log/` 当天文件里的 `[RESP] [错误]` 行；**并发超过 8 个时也会返回 -1001，`error_msg` 为"系统繁忙：并发请求过多，请稍后重试"** |
-| -1002 | 参数错误：参数不合法 | JSON 非法、缺 job_id/sample_id/file_names、数组长度不匹配、两种传图方式并存或都缺失、**文件名解析出的型号不在 `workpieces` 中（error_msg 为 `unknown workpiece: xxx`）** |
+| -1002 | 参数错误：参数不合法 | JSON 非法、缺 job_id/sample_id/file_names、数组长度不匹配、两种传图方式并存或都缺失、`product_type` 非字符串、`length` 为负数/非整数、配置字段非法 |
 | -1003 | 参数错误：图片名称错误 | 文件名空白、含非法字符（白名单：字母数字下划线点空格横线）、扩展名不在 jpg/jpeg/png/bmp/tif/tiff、relative_dir 越界 |
 | -1004 | 参数错误：图片数据不存在 | base64 含非法字符/解码失败/为空、单图超过 128MB 或解码后超过 3000 万像素、图片字节无法解码、共享盘文件不存在或不可读 |
 
@@ -345,6 +336,8 @@ var payload = new
     job_id = $"{pId}{DateTime.Now:yyyyMMddHhmmsffff}",
     sample_id = workpieceCode,
     pose_id = "P01",
+    product_type = workpieceCode,
+    length = expectedStickerCount,
     file_names = new List<string> { imageName },
     images_base64 = new List<string> { Convert.ToBase64String(imageBytes) },
     ext_params = new Dictionary<string, string>()
@@ -367,6 +360,8 @@ var payload = new
     job_id = $"{pId}{DateTime.Now:yyyyMMddHhmmsffff}",
     sample_id = workpieceCode,
     pose_id = pId,
+    product_type = workpieceCode,
+    length = expectedStickerCount,
     file_names = new List<string> { Path.GetFileName(imagePath) },
     relative_dir = "2021111093056/Original/S00001/",
     ext_params = new Dictionary<string, string>(),
@@ -390,16 +385,17 @@ var payload = new
 | 启动即退出：`has unknown keys ['modle']` | 键名拼错，按提示里给出的允许键列表改 |
 | 启动即退出：`default_model is required` | `models` 里有多个别名却没写 `default_model`，补一个（只有一个模型时才允许省略） |
 | 启动即退出：`model 'x' has unknown keys ['device']` | `device` 是全局统一配置，不能写在模型条目里；模型条目只允许 `path` / `conf` |
-| 启动即退出：`workpiece 'X' references unknown model alias ...` | `workpieces` 里引用的别名必须在 `models` 中存在（区分大小写） |
-| 启动即退出：`workpiece 'X' lists the same model alias more than once` | 同一型号下不要重复写同一个别名 |
-| 响应 `unknown workpiece: xxx` | 文件名解析出的型号不在 `workpieces` 表里。解析规则定下后才可能出现；补配对项或让解析函数回退 `None` |
+| 启动即退出：`product_type 'X' references unknown model alias ...` | `workpieces` 里引用的别名必须在 `models` 中存在（区分大小写） |
+| 启动即退出：`product_type 'X' lists the same model alias more than once` | 同一型号下不要重复写同一个别名 |
+| 请求带了未知 `product_type` | 服务端**不报错**，直接回落 `default_model`；若想命中专属模型，补 `workpieces` 配对项并重启 |
 | 改了 `models` / `workpieces` 但没生效 | 配置只在启动时读一次，必须重启 `python server.py`；新增模型、改配对同样要重启 |
 | 大图请求被拒 -1002 invalid content length | 请求体超过 256MB 上限（`kMaxBodyBytes`），请压缩图片或调整上限 |
 | 响应 -1001 `系统繁忙：并发请求过多` | 同时处理中的请求超过 8 个（`kMaxInflight`），服务端直接拒绝而不是排队；降低客户端并发、加重试退避，或按机器内存调大该常量 |
 | 响应 -1004 但图片看起来正常 | 单图超过 128MB（`kMaxImageBytes`）或解码后超过 3000 万像素（`kMaxImagePixels`）；看日志里的 `[IMG]` 行确认是 bytes 还是 pixels 超限 |
 | 改了代码但行为没变 | Windows 上两个实例可能同时占用 9000（`SO_REUSEADDR`），先确认没有残留 `python.exe` 再启动 |
-| `results` 里出现 `count_error` / `interval_error` | 触发了 `config.json` 的复检规则，不是推理错误（`error_code` 仍为 0）。看日志 `[CHECK]` 行确认实际 count/interval 与允许区间，按工艺调整阈值，或把对应规则设为 `null` 关闭 |
-| 改复检阈值没生效 | 与 `models` / `workpieces` 一样只在启动时读一次，需重启 `python server.py` |
+| `results` 里出现 `over_sticker` / `missing_sticker` | 请求 `length` 与该图实际 sticker+bad_sticker 个数不一致，不是推理错误（`error_code` 仍为 0）。看日志 `[CHECK]` 行确认实际数与声明数；不需要该检查就不传 `length` |
+| `results` 里出现 `interval_error` | 触发了 `config.json` 的间距复检规则，不是推理错误（`error_code` 仍为 0）。看日志 `[CHECK]` 行确认实际间距与允许区间，按工艺调整阈值，或把 `interval_error` 设为 `null` 关闭 |
+| 改复检阈值没生效 | 与 `models` / `workpieces` 一样只在启动时读一次，需重启 `python server.py`（`length` 是请求字段，不需要重启） |
 | 想看每次请求耗时 | 看 `log/YYYYMMDD.log` 里 `[RESP] ... elapsed=...ms`，或响应头 `X-Process-Ms` |
 | 日志在哪、能留多久 | 工作目录下 `log/`，按天一个文件，最多 30 个（见 §7）；同一天重启会续写同一个文件 |
 | 磁盘满了 / 不想写日志 | 删旧文件即可（运行中删除安全）；目录设为只读只会告警一次，服务不中断 |
@@ -411,7 +407,7 @@ var payload = new
 |---|---|
 | `server.py` | 服务端（接口 + mock/YOLO 引擎 + `config.json` 加载） |
 | `client.py` | 测试客户端 |
-| `config.json` | 服务端唯一配置（工作目录下读取；`models` 别名表 + `workpieces` 配对表 + `count_error` / `interval_error` 复检规则 + `default_model`，无命令行参数） |
+| `config.json` | 服务端唯一配置（工作目录下读取；`models` 别名表 + `workpieces` 配对表 + `interval_error` 间距规则 + `block_tags` 输出屏蔽 + `default_model`，无命令行参数） |
 | `examples/` | 报文示例：`request_base64.json`、`request_share_dir.json`、`response_success.json`、`response_failure.json`（仅对照用，运行时不读取） |
 | `requirements.txt` | 依赖：`pillow`（必装）、`ultralytics`（仅源码运行真实模型时需要；打包后的 exe 已内置） |
 | `tests/` | pytest 用例：请求校验、装图与大小限制、配置校验、型号路由、缺陷复检、日志保留 |

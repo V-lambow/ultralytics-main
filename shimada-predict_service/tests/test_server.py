@@ -1,7 +1,6 @@
 import base64
 import io
 import json
-import os
 import sys
 import threading
 from pathlib import Path
@@ -60,7 +59,6 @@ def useFakeModels(monkeypatch, aliases, workpieces=None, default=None, block_tag
         "g_config",
         SimpleNamespace(
             workpieces=workpieces or {},
-            count_error=None,
             interval_error=None,
             block_tags=set(block_tags or ()),
         ),
@@ -110,6 +108,18 @@ class FakeEngine:
         ({"images_base64": []}, server.kInvalidParam),
         ({"images_base64": [""]}, server.kImageNotFound),
         ({"images_base64": [1]}, server.kImageNotFound),
+        ({"product_type": None}, server.kOk),
+        ({"product_type": "A100"}, server.kOk),
+        ({"product_type": ""}, server.kInvalidParam),
+        ({"product_type": "  "}, server.kInvalidParam),
+        ({"product_type": 1}, server.kInvalidParam),
+        ({"length": 0}, server.kOk),
+        ({"length": 49}, server.kOk),
+        ({"length": None}, server.kOk),
+        ({"length": -1}, server.kInvalidParam),
+        ({"length": True}, server.kInvalidParam),
+        ({"length": 1.5}, server.kInvalidParam),
+        ({"length": "49"}, server.kInvalidParam),
     ],
 )
 def testValidateRequest(overrides, expected):
@@ -221,8 +231,8 @@ def testLoadConfigDefaults():
     assert cfg.default_model == "default"
     assert cfg.workpieces == {}
     assert cfg.models == {"default": {"path": None, "conf": 0.25}}
-    assert cfg.count_error is None
     assert cfg.interval_error is None
+    assert cfg.block_tags == set()
 
 
 def testLoadConfigAutoDefaultModelOnlyWithSingleModel():
@@ -299,18 +309,6 @@ def testLoadConfigRejectsBadBlockTags(tags, match):
         server.loadConfig()
 
 
-def testLoadConfigCountErrorRule():
-    writeConfig(
-        {
-            "models": {"default": {"path": None}},
-            "count_error": {"label_name": "sticker", "proper_count": [1, 2]},
-        }
-    )
-    cfg = server.loadConfig()
-    assert cfg.count_error == {"label_name": "sticker", "low": 1, "high": 2}
-    assert cfg.interval_error is None
-
-
 def testLoadConfigIntervalErrorRule():
     writeConfig(
         {
@@ -320,25 +318,6 @@ def testLoadConfigIntervalErrorRule():
     )
     cfg = server.loadConfig()
     assert cfg.interval_error == {"label_name": "ink", "low": 10, "high": 20.5, "edgedistORcenterdist": False}
-    assert cfg.count_error is None
-
-
-@pytest.mark.parametrize(
-    ("rule", "match"),
-    [
-        (["not", "an", "object"], "must be null or a json object"),
-        ({"label_name": "sticker", "proper_count": [1, 2], "extra": 1}, "unknown keys"),
-        ({"label_name": "  ", "proper_count": [1, 2]}, "label_name"),
-        ({"label_name": "sticker", "proper_count": [1]}, "min, max"),
-        ({"label_name": "sticker", "proper_count": [1, True]}, "min, max"),
-        ({"label_name": "sticker", "proper_count": "1..2"}, "min, max"),
-        ({"label_name": "sticker", "proper_count": [3, 2]}, "must not exceed max"),
-    ],
-)
-def testLoadConfigRejectsBadCountError(rule, match):
-    writeConfig({"models": {"default": {"path": None}}, "count_error": rule})
-    with pytest.raises(SystemExit, match=match):
-        server.loadConfig()
 
 
 @pytest.mark.parametrize(
@@ -403,39 +382,35 @@ def testLogLineWritesUtf8AndPrunes(monkeypatch):
 # ---------------------------------------------------------------------- routing
 
 
-def testResolveHandlesFallsBackToDefaultModel(monkeypatch):
+def testResolveHandlesFallsBackToDefaultWhenProductTypeMissing(monkeypatch):
     models = useFakeModels(monkeypatch, ["a", "b"], workpieces={"A100": ["b"]}, default="a")
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: None)
-    workpiece, handles = server.resolveHandles(["x.jpg"])
-    assert workpiece is None
+    productType, handles = server.resolveHandles({})
+    assert productType is None
     assert handles == [models["a"]]
 
 
-def testResolveHandlesUsesWorkpieceTable(monkeypatch):
+def testResolveHandlesUsesProductTypeTable(monkeypatch):
     models = useFakeModels(monkeypatch, ["a", "b"], workpieces={"A100": ["b", "a"]})
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "A100")
-    workpiece, handles = server.resolveHandles(["x.jpg"])
-    assert workpiece == "A100"
+    productType, handles = server.resolveHandles({"product_type": "A100"})
+    assert productType == "A100"
     assert handles == [models["b"], models["a"]]
 
 
-def testResolveHandlesUnknownWorkpiece(monkeypatch):
-    useFakeModels(monkeypatch, ["a"], workpieces={"A100": ["a"]})
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "C999")
-    workpiece, handles = server.resolveHandles(["x.jpg"])
-    assert workpiece == "C999"
-    assert handles is None
+def testResolveHandlesUnknownProductTypeFallsBackToDefault(monkeypatch):
+    models = useFakeModels(monkeypatch, ["a"], workpieces={"A100": ["a"]}, default="a")
+    productType, handles = server.resolveHandles({"product_type": "C999"})
+    assert productType == "C999"
+    assert handles == [models["a"]]
 
 
 def testProcessRequestRunsEveryModelPerImageInOrder(monkeypatch):
     models = useFakeModels(monkeypatch, ["a", "b"], workpieces={"A100": ["a", "b"]})
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "A100")
     monkeypatch.setattr(
         server,
         "loadImages",
         lambda req: ([("one.jpg", b"1", 8, 8), ("two.jpg", b"2", 8, 8)], server.kOk),
     )
-    req = baseRequest(file_names=["one.jpg", "two.jpg"], images_base64=["x", "y"])
+    req = baseRequest(file_names=["one.jpg", "two.jpg"], images_base64=["x", "y"], product_type="A100")
     resp, elapsedMs = server.processRequest(req)
     assert resp["error_code"] == server.kOk
     assert [d["code"] for d in resp["data"]["results"]] == ["a", "b", "a", "b"]
@@ -446,9 +421,8 @@ def testProcessRequestRunsEveryModelPerImageInOrder(monkeypatch):
 
 def testProcessRequestDropsBlockedDefectCodes(monkeypatch):
     useFakeModels(monkeypatch, ["a", "b"], workpieces={"A100": ["a", "b"]}, block_tags=["b"])
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "A100")
     monkeypatch.setattr(server, "loadImages", lambda req: ([("one.jpg", b"1", 8, 8)], server.kOk))
-    resp, _ = server.processRequest(baseRequest())
+    resp, _ = server.processRequest(baseRequest(product_type="A100"))
     assert [d["code"] for d in resp["data"]["results"]] == ["a"]
     assert resp["data"]["results"][0]["file_name"] == "one.jpg"
 
@@ -462,26 +436,20 @@ def testProcessRequestShareDirWithNullBase64(monkeypatch, pngBytes, isolatedCwd)
     assert [d["code"] for d in resp["data"]["results"]] == ["a"]
 
 
-def testProcessRequestBlockedLabelStillFeedsChecks(monkeypatch):
-    useFakeModels(monkeypatch, ["a"], workpieces={"A100": ["a"]}, block_tags=["a"])
-    server.g_config.count_error = {"label_name": "a", "low": 2, "high": 2}
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "A100")
+def testProcessRequestBlockedStickerStillFeedsCountCheck(monkeypatch):
+    useFakeModels(monkeypatch, ["sticker"], block_tags=["sticker"])
     monkeypatch.setattr(server, "loadImages", lambda req: ([("one.jpg", b"1", 8, 8)], server.kOk))
-    resp, _ = server.processRequest(baseRequest())
-    assert [d["code"] for d in resp["data"]["results"]] == ["count_error"]
+    resp, _ = server.processRequest(baseRequest(length=2))
+    assert [d["code"] for d in resp["data"]["results"]] == ["missing_sticker"]
+    assert resp["data"]["results"][0]["length"] == 1
 
 
-def testProcessRequestRejectsUnknownWorkpieceBeforeLoadingImages(monkeypatch):
-    useFakeModels(monkeypatch, ["a"], workpieces={"A100": ["a"]})
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: "C999")
-
-    def failIfCalled(req):
-        raise AssertionError("loadImages must not run for an unknown workpiece")
-
-    monkeypatch.setattr(server, "loadImages", failIfCalled)
-    resp, _ = server.processRequest(baseRequest())
-    assert resp["error_code"] == server.kInvalidParam
-    assert resp["error_msg"] == "unknown workpiece: C999"
+def testProcessRequestUnknownProductTypeUsesDefaultModel(monkeypatch):
+    useFakeModels(monkeypatch, ["a"], workpieces={"A100": ["a"]}, default="a")
+    monkeypatch.setattr(server, "loadImages", lambda req: ([("one.jpg", b"1", 8, 8)], server.kOk))
+    resp, _ = server.processRequest(baseRequest(product_type="C999"))
+    assert resp["error_code"] == server.kOk
+    assert [d["code"] for d in resp["data"]["results"]] == ["a"]
 
 
 def testDefectCounts():
@@ -512,8 +480,8 @@ def target(code, box, score=0.9):
     }
 
 
-def useChecks(monkeypatch, count=None, interval=None):
-    monkeypatch.setattr(server, "g_config", SimpleNamespace(count_error=count, interval_error=interval))
+def useChecks(monkeypatch, interval=None):
+    monkeypatch.setattr(server, "g_config", SimpleNamespace(interval_error=interval))
 
 
 def testBoxIntervalEdgeDistUsesNearestEdges():
@@ -527,22 +495,22 @@ def testBoxIntervalCenterDistance():
     assert server.boxInterval([0, 0, 10, 10], [5, 5, 15, 15], False) == pytest.approx(7.0710678, rel=1e-4)
 
 
-def testApplyChecksCountInRangeLeavesResultsUntouched(monkeypatch):
-    useChecks(monkeypatch, count={"label_name": "sticker", "low": 2, "high": 2})
-    defects = [target("sticker", [0, 0, 1, 1]), target("sticker", [2, 2, 3, 3])]
-    server.applyChecks(defects, "a.jpg")
-    assert [d["code"] for d in defects] == ["sticker", "sticker"]
+def testApplyChecksStickerCountMatchesLeavesResultsUntouched(monkeypatch):
+    useChecks(monkeypatch)
+    defects = [target("sticker", [0, 0, 1, 1]), target("bad_sticker", [2, 2, 3, 3])]
+    server.applyChecks(defects, "a.jpg", 2)
+    assert [d["code"] for d in defects] == ["sticker", "bad_sticker"]
 
 
-def testApplyChecksCountAboveRangeAppendsEmptyDefect(monkeypatch):
-    useChecks(monkeypatch, count={"label_name": "sticker", "low": 1, "high": 2})
-    defects = [target("sticker", [0, 0, 1, 1]) for _ in range(3)]
-    server.applyChecks(defects, "a.jpg")
+def testApplyChecksStickerOverCountAppendsDefectWithCount(monkeypatch):
+    useChecks(monkeypatch)
+    defects = [target("sticker", [0, 0, 1, 1]), target("bad_sticker", [2, 2, 3, 3]), target("sticker", [4, 4, 5, 5])]
+    server.applyChecks(defects, "a.jpg", 2)
     assert defects[-1] == {
-        "code": "count_error",
+        "code": "over_sticker",
         "score": 1.0,
         "area": 0,
-        "length": 0,
+        "length": 3,
         "volume": 0,
         "box": [],
         "polygon": [],
@@ -550,17 +518,25 @@ def testApplyChecksCountAboveRangeAppendsEmptyDefect(monkeypatch):
     }
 
 
-def testApplyChecksCountMissingTargets(monkeypatch):
-    useChecks(monkeypatch, count={"label_name": "sticker", "low": 1, "high": 1})
+def testApplyChecksStickerMissingAppendsDefectWithCount(monkeypatch):
+    useChecks(monkeypatch)
+    defects = [target("ink", [0, 0, 1, 1]), target("sticker", [2, 2, 3, 3])]
+    server.applyChecks(defects, "a.jpg", 4)
+    assert [d["code"] for d in defects] == ["ink", "sticker", "missing_sticker"]
+    assert defects[-1]["length"] == 1
+
+
+def testApplyChecksStickerCountDisabledWhenExpectedIsNone(monkeypatch):
+    useChecks(monkeypatch)
     defects = [target("ink", [0, 0, 1, 1])]
-    server.applyChecks(defects, "a.jpg")
-    assert [d["code"] for d in defects] == ["ink", "count_error"]
+    server.applyChecks(defects, "a.jpg", None)
+    assert [d["code"] for d in defects] == ["ink"]
 
 
 def testApplyChecksIntervalEdgeDistOutOfRangeCarriesBothTargets(monkeypatch):
     useChecks(monkeypatch, interval={"label_name": "sticker", "low": 5, "high": 10, "edgedistORcenterdist": True})
     defects = [target("sticker", [0, 0, 10, 10], score=0.8), target("sticker", [12, 0, 22, 10], score=0.7)]
-    server.applyChecks(defects, "a.jpg")
+    server.applyChecks(defects, "a.jpg", None)
     defect = defects[-1]
     assert defect["code"] == "interval_error"
     assert defect["score"] == 1.0
@@ -577,58 +553,56 @@ def testApplyChecksIntervalEdgeDistOutOfRangeCarriesBothTargets(monkeypatch):
 def testApplyChecksIntervalInRangeLeavesResultsUntouched(monkeypatch):
     useChecks(monkeypatch, interval={"label_name": "sticker", "low": 0, "high": 10, "edgedistORcenterdist": True})
     defects = [target("sticker", [0, 0, 10, 10]), target("sticker", [12, 0, 22, 10])]
-    server.applyChecks(defects, "a.jpg")
+    server.applyChecks(defects, "a.jpg", None)
     assert [d["code"] for d in defects] == ["sticker", "sticker"]
 
 
 def testApplyChecksIntervalCenterMode(monkeypatch):
     useChecks(monkeypatch, interval={"label_name": "sticker", "low": 0, "high": 10, "edgedistORcenterdist": False})
     defects = [target("sticker", [0, 0, 10, 10]), target("sticker", [20, 0, 30, 10])]
-    server.applyChecks(defects, "a.jpg")
+    server.applyChecks(defects, "a.jpg", None)
     assert defects[-1]["code"] == "interval_error"
 
 
 def testApplyChecksIntervalReportsEveryOutOfRangePair(monkeypatch):
     useChecks(monkeypatch, interval={"label_name": "sticker", "low": 0, "high": 10, "edgedistORcenterdist": True})
     defects = [target("sticker", [x, 0, x + 5, 5]) for x in (0, 20, 40)]
-    server.applyChecks(defects, "a.jpg")
+    server.applyChecks(defects, "a.jpg", None)
     assert [d["code"] for d in defects] == ["sticker"] * 3 + ["interval_error"] * 3
 
 
 def testApplyChecksIntervalOnlyPairsMatchingLabel(monkeypatch):
     useChecks(monkeypatch, interval={"label_name": "sticker", "low": 0, "high": 10, "edgedistORcenterdist": True})
     defects = [target("sticker", [0, 0, 5, 5]), target("ink", [6, 0, 11, 5])]
-    server.applyChecks(defects, "a.jpg")
+    server.applyChecks(defects, "a.jpg", None)
     assert [d["code"] for d in defects] == ["sticker", "ink"]
 
 
 def testApplyChecksDisabledWhenRulesAreNull(monkeypatch):
     useChecks(monkeypatch)
     defects = [target("sticker", [0, 0, 1, 1]), target("sticker", [100, 0, 101, 1])]
-    server.applyChecks(defects, "a.jpg")
+    server.applyChecks(defects, "a.jpg", None)
     assert [d["code"] for d in defects] == ["sticker", "sticker"]
 
 
-def testProcessRequestAppliesChecksPerImage(monkeypatch):
+def testProcessRequestAppliesStickerCountPerImage(monkeypatch):
     useFakeModels(monkeypatch, ["sticker"])
-    server.g_config.count_error = {"label_name": "sticker", "low": 2, "high": 2}
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: None)
     monkeypatch.setattr(
         server,
         "loadImages",
         lambda req: ([("one.jpg", b"1", 8, 8), ("two.jpg", b"2", 8, 8)], server.kOk),
     )
-    req = baseRequest(file_names=["one.jpg", "two.jpg"], images_base64=["x", "y"])
+    req = baseRequest(file_names=["one.jpg", "two.jpg"], images_base64=["x", "y"], length=2)
     resp, _ = server.processRequest(req)
-    codes = [d["code"] for d in resp["data"]["results"]]
-    assert codes == ["sticker", "count_error", "sticker", "count_error"]
-    assert [d["file_name"] for d in resp["data"]["results"]] == ["one.jpg", "one.jpg", "two.jpg", "two.jpg"]
+    results = resp["data"]["results"]
+    assert [d["code"] for d in results] == ["sticker", "missing_sticker", "sticker", "missing_sticker"]
+    assert [d["file_name"] for d in results] == ["one.jpg", "one.jpg", "two.jpg", "two.jpg"]
+    assert [d["length"] for d in results if d["code"] == "missing_sticker"] == [1, 1]
 
 
 def testProcessRequestAppliesIntervalCheck(monkeypatch):
     models = useFakeModels(monkeypatch, ["sticker"])
     server.g_config.interval_error = {"label_name": "sticker", "low": 0, "high": 10, "edgedistORcenterdist": True}
-    monkeypatch.setattr(server, "parseWorkpiece", lambda fileName: None)
     monkeypatch.setattr(
         models["sticker"],
         "predict",

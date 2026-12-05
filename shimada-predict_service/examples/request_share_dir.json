@@ -2,6 +2,8 @@
     "job_id": "J20261119103015999",
     "sample_id": "S00001",
     "pose_id": "P01",
+    "product_type": "A100",
+    "length": 49,
     "file_names": [
         "S00001_C01_P01_L0_20261119103015.jpg"
     ],

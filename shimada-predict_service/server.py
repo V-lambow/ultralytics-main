@@ -39,13 +39,11 @@ kDefaultModelConf = 0.25
 kLogDirName = "log"
 kLogRetention = 30
 kLogFilePattern = re.compile(r"^\d{8}\.log$")
-kCountErrorCode = "count_error"
 kIntervalErrorCode = "interval_error"
 kBlockTagsKey = "block_tags"
-kCheckKeys = {
-    kCountErrorCode: ("label_name", "proper_count"),
-    kIntervalErrorCode: ("label_name", "proper_interval", "edgedistORcenterdist"),
-}
+kStickerCodes = ("sticker", "bad_sticker")
+kOverStickerCode = "over_sticker"
+kMissingStickerCode = "missing_sticker"
 
 kDefaultConfig = {
     "host": "127.0.0.1",
@@ -56,7 +54,6 @@ kDefaultConfig = {
     "default_model": None,
     "workpieces": {},
     "share_root": "./shared",
-    kCountErrorCode: None,
     kIntervalErrorCode: None,
     kBlockTagsKey: [],
 }
@@ -163,22 +160,25 @@ class MockEngine:
             x1 = rng.randint(0, max(0, imageWidth - boxWidth))
             y1 = rng.randint(0, max(0, imageHeight - boxHeight))
             area = boxWidth * boxHeight
-            defects.append({
-                "code": rng.choice(self.kDefectCodes),
-                "score": round(rng.uniform(0.3, 0.99), 4),
-                "area": area,
-                "length": max(boxWidth, boxHeight),
-                "volume": area,
-                "box": [x1, y1, x1 + boxWidth, y1 + boxHeight],
-                "polygon": [],
-                "defect_raw": [],
-            })
+            defects.append(
+                {
+                    "code": rng.choice(self.kDefectCodes),
+                    "score": round(rng.uniform(0.3, 0.99), 4),
+                    "area": area,
+                    "length": max(boxWidth, boxHeight),
+                    "volume": area,
+                    "box": [x1, y1, x1 + boxWidth, y1 + boxHeight],
+                    "polygon": [],
+                    "defect_raw": [],
+                }
+            )
         return defects
 
 
 class YoloEngine:
     def __init__(self, alias, modelPath, device, conf):
         from ultralytics import YOLO
+
         self.alias = alias
         self.model = YOLO(modelPath)
         self.device = device
@@ -193,21 +193,24 @@ class YoloEngine:
             boxWidth = max(0, x2 - x1)
             boxHeight = max(0, y2 - y1)
             clsId = int(boxes.cls[i])
-            defects.append({
-                "code": result.names.get(clsId, str(clsId)),
-                "score": round(float(boxes.conf[i]), 4),
-                "area": boxWidth * boxHeight,
-                "length": max(boxWidth, boxHeight),
-                "volume": boxWidth * boxHeight,
-                "box": [x1, y1, x2, y2],
-                "polygon": [],
-                "defect_raw": [],
-            })
+            defects.append(
+                {
+                    "code": result.names.get(clsId, str(clsId)),
+                    "score": round(float(boxes.conf[i]), 4),
+                    "area": boxWidth * boxHeight,
+                    "length": max(boxWidth, boxHeight),
+                    "volume": boxWidth * boxHeight,
+                    "box": [x1, y1, x2, y2],
+                    "polygon": [],
+                    "defect_raw": [],
+                }
+            )
         return defects
 
     def warmup(self):
         """Run one dummy inference so the first real request does not pay lazy init/compile cost."""
         import numpy as np
+
         self.predict(np.zeros((640, 640, 3), dtype=np.uint8), "warmup.jpg", 640, 640)
 
 
@@ -241,6 +244,12 @@ def validateRequest(req):
         relDir = req.get("relative_dir")
         if not isinstance(relDir, str) or not relDir.strip():
             return kInvalidParam
+    productType = req.get("product_type")
+    if productType is not None and (not isinstance(productType, str) or not productType.strip()):
+        return kInvalidParam
+    expected = req.get("length")
+    if expected is not None and (isinstance(expected, bool) or not isinstance(expected, int) or expected < 0):
+        return kInvalidParam
     return kOk
 
 
@@ -296,37 +305,30 @@ def loadImages(req):
     return images, kOk
 
 
-def parseWorkpiece(fileName):
-    """Return the workpiece code parsed from an image file name, or None when no rule matches.
-
-    TODO: 解析规则与型号清单均未定，先留空返回 None。
-    例：'S00001_C01_P01_L0_20261119103015.jpg' 中按约定取某一段作为型号。
-    规则确定后只改这个函数，processRequest / 配对表 / 日志都不用动。
-    """
-    return None
-
-
-def workpieceModels(workpiece):
-    """Return the engine handles configured for a workpiece code, or None when the code is not in the table."""
-    aliases = g_config.workpieces.get(workpiece) if isinstance(workpiece, str) else None
+def productModels(productType):
+    """Return the engine handles configured for a product_type, or None when it is not in the table."""
+    aliases = g_config.workpieces.get(productType) if isinstance(productType, str) else None
     return None if aliases is None else [g_models[alias] for alias in aliases]
 
 
-def resolveHandles(fileNames):
-    """Return (workpiece, engine handles); fall back to default_model while parseWorkpiece returns None."""
-    workpiece = parseWorkpiece(fileNames[0])
-    if workpiece is None:
+def resolveHandles(req):
+    """Return (product_type, engine handles); missing or unknown product_type falls back to default_model."""
+    productType = req.get("product_type")
+    if not isinstance(productType, str) or not productType.strip():
         return None, [g_models[g_defaultModel]]
-    return workpiece, workpieceModels(workpiece)
+    handles = productModels(productType)
+    if handles is None:
+        return productType, [g_models[g_defaultModel]]
+    return productType, handles
 
 
-def selectionSummary(fileNames):
-    """Format the workpiece / model selection for the request log."""
-    if not isinstance(fileNames, list) or not fileNames or not isinstance(fileNames[0], str):
-        return "workpiece=- models=-"
-    workpiece, handles = resolveHandles(fileNames)
+def selectionSummary(req):
+    """Format the product_type / model selection for the request log."""
+    if not isinstance(req, dict):
+        return "product=- models=-"
+    productType, handles = resolveHandles(req)
     aliases = ",".join(handle.alias for handle in handles) if handles else "-"
-    return f"workpiece={workpiece or '-'} models={aliases}"
+    return f"product={productType or '-'} models={aliases}"
 
 
 def defectCounts(results):
@@ -353,13 +355,13 @@ def boxInterval(boxA, boxB, useEdgeDist):
     return math.hypot(dx, dy)
 
 
-def countErrorDefect():
-    """Rule-based count defect: no target region, so every geometry field is empty/zero."""
+def stickerCountDefect(code, count):
+    """Rule-based sticker count defect: `length` carries the actual count, no target region."""
     return {
-        "code": kCountErrorCode,
+        "code": code,
         "score": 1.0,
         "area": 0,
-        "length": 0,
+        "length": count,
         "volume": 0,
         "box": [],
         "polygon": [],
@@ -389,17 +391,17 @@ def intervalErrorDefect(targetA, targetB):
     }
 
 
-def applyChecks(defects, fileName):
-    """Append count_error / interval_error entries based on one image's merged model output."""
-    countRule = g_config.count_error
-    if countRule is not None:
-        count = sum(1 for d in defects if d.get("code") == countRule["label_name"])
-        if not countRule["low"] <= count <= countRule["high"]:
+def applyChecks(defects, fileName, expectedCount):
+    """Append sticker count and interval defects based on one image's merged model output."""
+    if expectedCount is not None:
+        count = sum(1 for d in defects if d.get("code") in kStickerCodes)
+        if count != expectedCount:
+            code = kOverStickerCode if count > expectedCount else kMissingStickerCode
             logLine(
-                f"[CHECK] [错误] [ng] file={fileName} count_error label={countRule['label_name']} "
-                f"count={count} proper=[{countRule['low']},{countRule['high']}]"
+                f"[CHECK] [错误] [ng] file={fileName} {code} count={count} expected={expectedCount} "
+                f"labels={','.join(kStickerCodes)}"
             )
-            defects.append(countErrorDefect())
+            defects.append(stickerCountDefect(code, count))
     intervalRule = g_config.interval_error
     if intervalRule is not None:
         targets = [d for d in defects if d.get("code") == intervalRule["label_name"]]
@@ -423,7 +425,7 @@ def logResponse(resp, req, elapsedMs):
     fileNames = req.get("file_names") if isinstance(req, dict) else None
     common = (
         f"job_id={jobInfo} sample_id={sampleInfo} pose_id={poseInfo} files={formatFileNames(fileNames)} "
-        f"{selectionSummary(fileNames)}"
+        f"{selectionSummary(req)}"
     )
     if resp["error_code"] == kOk:
         results = (resp.get("data") or {}).get("results") or []
@@ -442,9 +444,7 @@ def processRequest(req):
     errorCode = validateRequest(req)
     if errorCode != kOk:
         return makeError(errorCode), 0.0
-    workpiece, handles = resolveHandles(req["file_names"])
-    if handles is None:
-        return makeError(kInvalidParam, f"unknown workpiece: {workpiece}"), 0.0
+    _, handles = resolveHandles(req)
     images, errorCode = loadImages(req)
     if errorCode != kOk:
         return makeError(errorCode), 0.0
@@ -455,7 +455,7 @@ def processRequest(req):
         for handle in handles:
             with g_inferLock:
                 imageResults.extend(handle.predict(pixels, name, width, height))
-        applyChecks(imageResults, name)
+        applyChecks(imageResults, name, req.get("length"))
         imageResults = [d for d in imageResults if d.get("code") not in g_config.block_tags]
         for d in imageResults:
             d["file_name"] = name
@@ -503,14 +503,19 @@ class DefectHandler(BaseHTTPRequestHandler):
         pathOnly = self.path.split("?")[0].rstrip("/")
         if pathOnly != g_config.endpoint.rstrip("/"):
             logLine(f"[RESP] [错误] [ng] unknown endpoint={self.path}")
-            self.sendJson(makeError(kInvalidParam, f"unknown endpoint: {self.path}"),
-                          httpStatus=404, extraHeaders={"Connection": "close"})
+            self.sendJson(
+                makeError(kInvalidParam, f"unknown endpoint: {self.path}"),
+                httpStatus=404,
+                extraHeaders={"Connection": "close"},
+            )
             return
         contentLength = int(self.headers.get("Content-Length") or 0)
         if contentLength <= 0 or contentLength > kMaxBodyBytes:
             logLine(f"[RESP] [错误] [ng] invalid content length={contentLength}")
-            self.sendJson(makeError(kInvalidParam, f"invalid content length: {contentLength}"),
-                          extraHeaders={"Connection": "close"})
+            self.sendJson(
+                makeError(kInvalidParam, f"invalid content length: {contentLength}"),
+                extraHeaders={"Connection": "close"},
+            )
             return
         rawBody = self.rfile.read(contentLength)
         try:
@@ -562,7 +567,6 @@ class Config:
         default_model,
         workpieces,
         share_root,
-        count_error,
         interval_error,
         block_tags,
     ):
@@ -574,7 +578,6 @@ class Config:
         self.default_model = default_model
         self.workpieces = workpieces
         self.share_root = share_root
-        self.count_error = count_error
         self.interval_error = interval_error
         self.block_tags = block_tags
 
@@ -604,64 +607,65 @@ def loadModels(path, models):
 
 
 def loadWorkpieces(path, workpieces, models):
+    """Validate the workpieces table, which maps request product_type -> [model alias]."""
     if not isinstance(workpieces, dict):
-        raise SystemExit(f"config file {path}: workpieces must be a json object of workpiece -> [model alias]")
+        raise SystemExit(f"config file {path}: workpieces must be a json object of product_type -> [model alias]")
     loaded = {}
-    for workpiece, aliases in workpieces.items():
-        if not kWorkpiecePattern.match(workpiece):
-            raise SystemExit(
-                f"config file {path}: workpiece {workpiece!r} must match {kWorkpiecePattern.pattern}"
-            )
+    for productType, aliases in workpieces.items():
+        if not kWorkpiecePattern.match(productType):
+            raise SystemExit(f"config file {path}: product_type {productType!r} must match {kWorkpiecePattern.pattern}")
         if not isinstance(aliases, list) or not aliases:
             raise SystemExit(
-                f"config file {path}: workpiece {workpiece!r} must map to a non-empty json array of model aliases"
+                f"config file {path}: product_type {productType!r} must map to a non-empty json array of model aliases"
             )
         for alias in aliases:
             if not isinstance(alias, str) or alias not in models:
                 raise SystemExit(
-                    f"config file {path}: workpiece {workpiece!r} references unknown model alias {alias!r}, "
+                    f"config file {path}: product_type {productType!r} references unknown model alias {alias!r}, "
                     f"known: {sorted(models)}"
                 )
         if len(set(aliases)) != len(aliases):
-            raise SystemExit(f"config file {path}: workpiece {workpiece!r} lists the same model alias more than once")
-        loaded[workpiece] = list(aliases)
+            raise SystemExit(
+                f"config file {path}: product_type {productType!r} lists the same model alias more than once"
+            )
+        loaded[productType] = list(aliases)
     return loaded
 
 
-def loadCheckRule(path, key, rule):
-    """Validate a count/interval check rule, returning {label_name, low, high[, edgedistORcenterdist]} or None."""
+def loadIntervalRule(path, rule):
+    """Validate the interval_error rule, returning {label_name, low, high, edgedistORcenterdist} or None."""
     if rule is None:
         return None
     if not isinstance(rule, dict):
-        raise SystemExit(f"config file {path}: {key} must be null or a json object")
-    allowed = list(kCheckKeys[key])
+        raise SystemExit(f"config file {path}: {kIntervalErrorCode} must be null or a json object")
+    allowed = ("label_name", "proper_interval", "edgedistORcenterdist")
     unknown = sorted(set(rule) - set(allowed))
     if unknown:
-        raise SystemExit(f"config file {path}: {key} has unknown keys {unknown}, allowed: {allowed}")
+        raise SystemExit(
+            f"config file {path}: {kIntervalErrorCode} has unknown keys {unknown}, allowed: {list(allowed)}"
+        )
     label = rule.get("label_name")
     if not isinstance(label, str) or not label.strip():
-        raise SystemExit(f"config file {path}: {key}.label_name must be a non-empty string")
-    rangeKey = allowed[1]
-    bounds = rule.get(rangeKey)
+        raise SystemExit(f"config file {path}: {kIntervalErrorCode}.label_name must be a non-empty string")
+    bounds = rule.get("proper_interval")
     if (
         not isinstance(bounds, list)
         or len(bounds) != 2
         or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in bounds)
     ):
-        raise SystemExit(f"config file {path}: {key}.{rangeKey} must be [min, max] with two numbers")
+        raise SystemExit(
+            f"config file {path}: {kIntervalErrorCode}.proper_interval must be [min, max] with two numbers"
+        )
     low, high = bounds
     if low > high:
-        raise SystemExit(f"config file {path}: {key}.{rangeKey} min must not exceed max")
-    loaded = {"label_name": label, "low": low, "high": high}
-    if key == kIntervalErrorCode:
-        edgeDist = rule.get("edgedistORcenterdist")
-        if not isinstance(edgeDist, bool):
-            raise SystemExit(
-                f"config file {path}: {key}.edgedistORcenterdist must be true (edge distance) "
-                "or false (center distance)"
-            )
-        loaded["edgedistORcenterdist"] = edgeDist
-    return loaded
+        raise SystemExit(f"config file {path}: {kIntervalErrorCode}.proper_interval min must not exceed max")
+    edgeDist = rule.get("edgedistORcenterdist")
+    if not isinstance(edgeDist, bool):
+        raise SystemExit(
+            f"config file {path}: {kIntervalErrorCode}.edgedistORcenterdist must be true (edge distance) "
+            "or false (center distance)"
+        )
+    return {"label_name": label, "low": low, "high": high, "edgedistORcenterdist": edgeDist}
 
 
 def loadBlockTags(path, tags):
@@ -719,8 +723,7 @@ def loadConfig():
     shareRoot = cfg["share_root"]
     if not isinstance(shareRoot, str) or not shareRoot.strip():
         raise SystemExit(f"config file {path}: share_root must be a non-empty string")
-    countError = loadCheckRule(path, kCountErrorCode, cfg[kCountErrorCode])
-    intervalError = loadCheckRule(path, kIntervalErrorCode, cfg[kIntervalErrorCode])
+    intervalError = loadIntervalRule(path, cfg[kIntervalErrorCode])
     blockTags = loadBlockTags(path, cfg[kBlockTagsKey])
     return Config(
         host,
@@ -731,7 +734,6 @@ def loadConfig():
         defaultModel,
         workpieces,
         shareRoot,
-        countError,
         intervalError,
         blockTags,
     )
@@ -750,9 +752,7 @@ def buildModels(config):
             if entry["path"] is not None:
                 startMs = time.perf_counter()
                 models[alias].warmup()
-                logLine(
-                    f"[MODEL] warmup | alias={alias} elapsed={round((time.perf_counter() - startMs) * 1000, 1)}ms"
-                )
+                logLine(f"[MODEL] warmup | alias={alias} elapsed={round((time.perf_counter() - startMs) * 1000, 1)}ms")
         except Exception as exc:
             logLine(f"[MODEL] [错误] [ng] alias={alias} path={entry['path']} error={exc}")
             raise
@@ -775,14 +775,19 @@ def main():
     )
     g_defaultModel = g_config.default_model
     g_models = buildModels(g_config)
-    for workpiece, aliases in g_config.workpieces.items():
-        logLine(f"[WORKPIECE] {workpiece} -> {', '.join(aliases)}")
-    for key, rule in ((kCountErrorCode, g_config.count_error), (kIntervalErrorCode, g_config.interval_error)):
-        if rule is not None:
-            extra = ""
-            if "edgedistORcenterdist" in rule:
-                extra = f" edgedistORcenterdist={rule['edgedistORcenterdist']}"
-            logLine(f"[CHECK] rule | {key} label={rule['label_name']} proper=[{rule['low']},{rule['high']}]{extra}")
+    for productType, aliases in g_config.workpieces.items():
+        logLine(f"[PRODUCT] {productType} -> {', '.join(aliases)}")
+    intervalRule = g_config.interval_error
+    if intervalRule is not None:
+        logLine(
+            f"[CHECK] rule | {kIntervalErrorCode} label={intervalRule['label_name']} "
+            f"proper=[{intervalRule['low']},{intervalRule['high']}] "
+            f"edgedistORcenterdist={intervalRule['edgedistORcenterdist']}"
+        )
+    logLine(
+        f"[CHECK] rule | sticker count | labels={','.join(kStickerCodes)} "
+        f"expected=request.length codes={kOverStickerCode}/{kMissingStickerCode}"
+    )
     os.makedirs(g_config.share_root, exist_ok=True)
     httpd = ThreadingHTTPServer((g_config.host, g_config.port), DefectHandler)
     logLine(f"[SERVICE] started | pid={os.getpid()} log={logDir()}")
