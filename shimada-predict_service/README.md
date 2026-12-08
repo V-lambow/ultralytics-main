@@ -15,7 +15,7 @@
 |---|---|
 | 协议 | JSON + HTTP，UTF-8 编码 |
 | 接口地址 | `http://127.0.0.1:9000/image_defect`（POST） |
-| 传图方式 | ① `images_base64`：base64 字符串数组，与 `file_names` 一一对应；② `relative_dir`：共享盘相对目录 + `file_names` |
+| 传图方式 | ① `images_base64`：base64 字符串数组，与 `file_names` 一一对应；② `relative_dir`：共享盘目录（相对 `share_root`，也可直接给绝对路径）+ `file_names` |
 | 业务错误 | 通过 JSON 顶层 `error_code` / `error_msg` 表达 |
 
 错误码表（两个程序中各自定义了同一份常量表，见 §4.1 与 §5.1）：
@@ -150,7 +150,7 @@ Content-Length: 418
  "ext_params": {"client": "shimada-test-client"}}
 ```
 
-**共享盘方式请求**：body 中去掉 `images_base64`，换成 `"relative_dir": "2021111093056/Original/S00001/"`（相对服务端 `config.json` 的 `share_root`）。
+**共享盘方式请求**：body 中去掉 `images_base64`，换成 `"relative_dir": "2021111093056/Original/S00001/"`（相对服务端 `config.json` 的 `share_root`）；也可以直接给绝对路径，如 `"relative_dir": "X:\\ShimadaPhotoInspection"`，此时不再拼接 `share_root`。
 
 **成功响应（error_code = 0）：**
 
@@ -202,10 +202,10 @@ Connection: close
 | `sample_id` | string | 是 | 非空；工件/样本编号 |
 | `pose_id` | string | 建议 | 位姿编号；缺省时响应回传 `""` |
 | `file_names` | string[] | 是 | 非空数组；每个元素仅是文件名（不含路径），需匹配白名单 `^[\w\-. ]+\.(jpg|jpeg|png|bmp|tif|tiff)$`（忽略大小写）；响应中按请求顺序回传 |
-| `product_type` | string | 建议 | 型号；查 `config.json` 的 `workpieces` 表决定跑哪些模型（§4.6）。省略、空串或不在表内时回落到 `default_model`，不报错 |
+| `product_type` | string \| int | 建议 | 型号；查 `config.json` 的 `workpieces` 表决定跑哪些模型（§4.6）。JSON 数字会按文本匹配（`1` 等价于 `"1"`）；省略、空串或不在表内时回落到 `default_model`，不报错 |
 | `length` | int | 否 | 客户端声明的 sticker 应有个数（≥0 的整数）；省略或 `null` 时跳过个数复检。声明值与 "sticker"+"bad_sticker" 实际数不一致时追加 `over_sticker` / `missing_sticker`（§4.8） |
 | `images_base64` | string[] | 二选一 | 与 `file_names` **等长且一一对应**；标准 Base64 文本（建议含 padding）；空串按 -1004 处理；**显式传 `null` 等价于不传**，表示走 `relative_dir` |
-| `relative_dir` | string | 二选一 | 相对服务端 `share_root` 的目录，含 `..` 越界 → -1003；与 `images_base64`（非 `null`）互斥，并存 → -1002；两者都不给 → -1002 |
+| `relative_dir` | string | 二选一 | 图片目录：相对路径按服务端 `share_root` 拼接（含 `..` 越界 → -1003）；**绝对路径（含 UNC）直接用**，不再与 `share_root` 拼接；与 `images_base64`（非 `null`）互斥，并存 → -1002；两者都不给 → -1002 |
 | `ext_params` | object | 否 | 业务扩展参数，服务端不解析、不回传 |
 
 两种传图方式的完整报文示例见 [`examples/request_base64.json`](examples/request_base64.json) 与 [`examples/request_share_dir.json`](examples/request_share_dir.json)（示例仅用于对照字段，运行时不读取）。
@@ -421,7 +421,7 @@ do_POST
 | 5 | `images_base64` 与 `relative_dir` 同时存在 / 都不存在 | -1002 |
 | 6 | base64 模式：`images_base64` 非列表、长度 ≠ `file_names`、元素非字符串或空串（空串视为数据不存在） | -1002 / -1004 |
 | 7 | 共享盘模式：`relative_dir` 缺失、非字符串或空白 | -1002 |
-| 8 | `product_type` 存在但不是非空字符串 | -1002 |
+| 8 | `product_type` 存在但不是非空字符串或整数（JSON 数字按文本转成型号；`bool`/浮点/对象拒绝） | -1002 |
 | 9 | `length` 存在但不是非负整数（`null` 视为未提供；`bool`/浮点/字符串拒绝） | -1002 |
 
 型号选择不放在 `validateRequest` 里，而是在 `processRequest` 中紧随其后、**装图之前**完成：`resolveHandles(req)` 读取 `product_type` → `productModels(product_type)` 查表得到引擎句柄数组。`product_type` 缺失、空白或不在表内时都回落 `[g_models[default_model]]`，不报错（未知型号日志里记为 `product=C999`，实际模型仍是默认模型）。放在装图前是为了让路由与默认模型选择先确定，再进入读图/解码。
@@ -429,7 +429,7 @@ do_POST
 `loadImages` 装图规则：
 
 - **base64 模式**：`base64.b64decode(..., validate=True)` 逐张解码——**非法字符直接报错**，不再被静默丢弃；`binascii.Error / ValueError / 空数据` → -1004。
-- **共享盘模式**：`fullPath = abspath(join(shareRoot, relative_dir, fileName))`，用 `os.path.commonpath([shareRoot, fullPath])` 做**路径穿越防护**——`relative_dir` 含 `..` 逃出共享根时返回 -1003；文件不存在或读取 OSError → -1004。
+- **共享盘模式**：`relative_dir` 为相对路径时 `baseDir = abspath(join(shareRoot, relative_dir))`，用 `os.path.commonpath([shareRoot, baseDir])` 做**路径穿越防护**——含 `..` 逃出共享根 → -1003；`relative_dir` 为绝对路径（含 UNC）时直接作为 `baseDir`，不再与 `share_root` 拼接、也不做越界检查；文件不存在或读取 OSError → -1004。
 - **单图上限**：解码前先查字节数（`kMaxImageBytes` = 128MB），共享盘模式用 `os.path.getsize` 免读；解码后再查像素数（`kMaxImagePixels` = 3000 万）。超限 → -1004，并写 `[IMG]` 日志说明原因。
 - 解码统一走 `decodeImage`：**一张图只解一次**（cv2 优先，PIL 仅作无 cv2 时的尺寸回退）；解不开（坏图、假扩展名）→ -1004。
 - 成功返回 `[(fileName, pixels, width, height), ...]`，`pixels` 已就绪，推理循环里不再解码。

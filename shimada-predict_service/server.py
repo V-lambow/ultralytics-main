@@ -244,8 +244,8 @@ def validateRequest(req):
         relDir = req.get("relative_dir")
         if not isinstance(relDir, str) or not relDir.strip():
             return kInvalidParam
-    productType = req.get("product_type")
-    if productType is not None and (not isinstance(productType, str) or not productType.strip()):
+    _, productTypeValid = normalizeProductType(req.get("product_type"))
+    if not productTypeValid:
         return kInvalidParam
     expected = req.get("length")
     if expected is not None and (isinstance(expected, bool) or not isinstance(expected, int) or expected < 0):
@@ -273,13 +273,18 @@ def loadImages(req):
             loaded.append((name, data))
     else:
         shareRoot = os.path.abspath(g_config.share_root)
-        for name in fileNames:
-            fullPath = os.path.abspath(os.path.join(shareRoot, req["relative_dir"], name))
+        relDir = req["relative_dir"]
+        if os.path.isabs(relDir):
+            baseDir = os.path.abspath(relDir)
+        else:
+            baseDir = os.path.abspath(os.path.join(shareRoot, relDir))
             try:
-                if os.path.commonpath([shareRoot, fullPath]) != shareRoot:
+                if os.path.commonpath([shareRoot, baseDir]) != shareRoot:
                     return None, kInvalidImageName
             except ValueError:
                 return None, kInvalidImageName
+        for name in fileNames:
+            fullPath = os.path.join(baseDir, name)
             if not os.path.isfile(fullPath):
                 return None, kImageNotFound
             try:
@@ -305,16 +310,30 @@ def loadImages(req):
     return images, kOk
 
 
+def normalizeProductType(value):
+    """Return (product_type, is_valid); JSON numbers are accepted as text, blank or missing collapse to None."""
+    if value is None:
+        return None, True
+    if isinstance(value, bool):
+        return None, False
+    if isinstance(value, int):
+        value = str(value)
+    if not isinstance(value, str):
+        return None, False
+    value = value.strip()
+    return (value, True) if value else (None, False)
+
+
 def productModels(productType):
     """Return the engine handles configured for a product_type, or None when it is not in the table."""
-    aliases = g_config.workpieces.get(productType) if isinstance(productType, str) else None
+    aliases = g_config.workpieces.get(productType)
     return None if aliases is None else [g_models[alias] for alias in aliases]
 
 
 def resolveHandles(req):
     """Return (product_type, engine handles); missing or unknown product_type falls back to default_model."""
-    productType = req.get("product_type")
-    if not isinstance(productType, str) or not productType.strip():
+    productType, isValid = normalizeProductType(req.get("product_type"))
+    if not isValid or productType is None:
         return None, [g_models[g_defaultModel]]
     handles = productModels(productType)
     if handles is None:

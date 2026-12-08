@@ -112,7 +112,9 @@ class FakeEngine:
         ({"product_type": "A100"}, server.kOk),
         ({"product_type": ""}, server.kInvalidParam),
         ({"product_type": "  "}, server.kInvalidParam),
-        ({"product_type": 1}, server.kInvalidParam),
+        ({"product_type": 1}, server.kOk),
+        ({"product_type": 1.5}, server.kInvalidParam),
+        ({"product_type": True}, server.kInvalidParam),
         ({"length": 0}, server.kOk),
         ({"length": 49}, server.kOk),
         ({"length": None}, server.kOk),
@@ -191,6 +193,15 @@ def testLoadImagesShareDirAcceptsNullBase64(monkeypatch, pngBytes, isolatedCwd):
     (isolatedCwd / "a.jpg").write_bytes(pngBytes)
     monkeypatch.setattr(server, "g_config", SimpleNamespace(share_root=str(isolatedCwd)))
     images, code = server.loadImages({"file_names": ["a.jpg"], "images_base64": None, "relative_dir": "."})
+    assert code == server.kOk
+    assert images[0][0] == "a.jpg"
+
+
+def testLoadImagesShareDirAbsoluteDir(monkeypatch, pngBytes, isolatedCwd):
+    # Clients may send an absolute relative_dir; it is used as-is instead of joining share_root.
+    (isolatedCwd / "a.jpg").write_bytes(pngBytes)
+    monkeypatch.setattr(server, "g_config", SimpleNamespace(share_root=str(isolatedCwd / "elsewhere")))
+    images, code = server.loadImages({"file_names": ["a.jpg"], "relative_dir": str(isolatedCwd)})
     assert code == server.kOk
     assert images[0][0] == "a.jpg"
 
@@ -394,6 +405,13 @@ def testResolveHandlesUsesProductTypeTable(monkeypatch):
     productType, handles = server.resolveHandles({"product_type": "A100"})
     assert productType == "A100"
     assert handles == [models["b"], models["a"]]
+
+
+def testResolveHandlesAcceptsNumericProductType(monkeypatch):
+    models = useFakeModels(monkeypatch, ["a", "b"], workpieces={"1": ["b"]})
+    productType, handles = server.resolveHandles({"product_type": 1})
+    assert productType == "1"
+    assert handles == [models["b"]]
 
 
 def testResolveHandlesUnknownProductTypeFallsBackToDefault(monkeypatch):

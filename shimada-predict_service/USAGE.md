@@ -108,7 +108,7 @@ defects     : 2
 | `default_model` | string / null | `null` | 型号缺失/未知时的回落别名；省略时仅当 `models` 只有一项才自动取它，多项必须显式指定 |
 | `workpieces` | object | `{}` | `product_type` → 模型别名数组的**配对表**，决定某型号跑哪些模型；不影响模型加载，见下 |
 | `interval_error` | object / null | `null` | 间距复检规则：`label_name` + `proper_interval: [min, max]` + `edgedistORcenterdist`（true=边缘间距，false=中心距），超出即追加 `interval_error` 缺陷 |
-| `share_root` | string | `"./shared"` | 共享盘根目录（客户端 `relative_dir` 的基准），启动时自动创建；**可写绝对路径或 UNC**（如 `D:\share`、`\\server\share`），相对路径按工作目录解析 |
+| `share_root` | string | `"./shared"` | 共享盘根目录（客户端 `relative_dir` 相对路径的基准），启动时自动创建；**可写绝对路径或 UNC**（如 `D:\share`、`\\server\share`），相对路径按工作目录解析；客户端 `relative_dir` 若本身是绝对路径则直接使用，不再拼接 |
 | `block_tags` | array | `[]` | 不输出的缺陷类型：`results[]` 里 `code` 命中数组的元素直接丢弃；只影响输出，仍参与复检统计 |
 
 `models` 的每个条目：
@@ -129,7 +129,7 @@ defects     : 2
 
 配对表只决定"这个型号要跑哪些模型"，**不影响加载**：启动时仍然把 `models` 里所有别名全部加载。业务代码用 `productModels(型号)` 取引擎句柄列表（未知型号返回 `None`）。
 
-型号来源是**请求字段 `product_type`**：`resolveHandles(req)` 读取后查表；字段省略、为空或不在表内时回落 `default_model` 跑单模型，**不报错**。这样旧客户端（不带型号）仍可正常工作。
+型号来源是**请求字段 `product_type`**（JSON 字符串，或数字——数字会按文本匹配，`1` 等价于 `"1"`）：`resolveHandles(req)` 读取后查表；字段省略、为空或不在表内时回落 `default_model` 跑单模型，**不报错**。这样旧客户端（不带型号）仍可正常工作。
 
 **sticker 个数复检**由请求字段 `length` 驱动，不在 `config.json` 里配置：`length` 缺省或 `null` 时跳过；提供时要求 ≥0 整数。实际 `sticker` + `bad_sticker` 个数大于声明值追加 `over_sticker`，小于追加 `missing_sticker`，两条规则条目的 `length` 字段都填实际个数。
 
@@ -186,6 +186,7 @@ defects     : 2
 ```
 
 - 查到型号后按 `workpieces` 跑该型号的全部模型，结果合并返回；响应按协议原样输出，**不额外回显型号/模型**。
+- `product_type` 可传字符串或数字（`1` 与 `"1"` 等价，按文本查表），也兼容带前后空格的值。
 - `product_type` 缺失、为空或不在表里 → 回落 `default_model`，**不会报错**（旧客户端兼容）。
 - 想知道实际跑了哪些模型，看服务端 `[REQ] ... product=... models=...` 日志；未知型号会保留原值。
 - `length` 缺省或 `null` 时不做 sticker 个数复检；提供时必须是 ≥0 整数。
@@ -253,9 +254,9 @@ python client.py gen-images --count 2 --out shared\demo
 python client.py send-path --dir demo --files S00001_C01_P01_L0_20260211103015.jpg S00001_C01_P01_L1_20260211103015.jpg
 ```
 
-`--dir` 写相对路径（如 `demo` 或 `20260211103015/Original/S00001`），服务端拼 `share_root/relative_dir/file_name` 读取。生产环境中 `share_root` 指向网络映射盘（如 `Z:\`），客户端与算法服务共用同一块盘。
+`--dir` 写相对路径（如 `demo` 或 `20260211103015/Original/S00001`），服务端拼 `share_root/relative_dir/file_name` 读取；`--dir` 也可以直接给绝对路径（如 `X:\ShimadaPhotoInspection`），此时不再拼接 `share_root`——即使 `share_root` 在另一个盘符也能读。生产环境中 `share_root` 指向网络映射盘（如 `Z:\`），客户端与算法服务共用同一块盘。
 
-安全机制：`relative_dir` 含 `..` 逃出共享根会被拒绝（-1003），文件不存在返回 -1004。
+安全机制：相对 `relative_dir` 含 `..` 逃出共享根会被拒绝（-1003）；绝对路径由客户端显式指定，服务端不再做共享根校验。文件不存在返回 -1004。
 
 报文兼容：客户端固定带 `"images_base64": null` 表示"本次走共享盘"也可以，服务端按 `relative_dir` 读图，不会因两个字段并存报 -1002；`[REQ]` 日志里 `mode=share_dir`。
 
@@ -320,8 +321,8 @@ python server.py
 |---|---|---|
 | 0 | `OK` | 推理成功（`results` 可为空 = 无缺陷） |
 | -1001 | 系统错误：未知错误 | 服务端内部异常，看 `log/` 当天文件里的 `[RESP] [错误]` 行；**并发超过 8 个时也会返回 -1001，`error_msg` 为"系统繁忙：并发请求过多，请稍后重试"** |
-| -1002 | 参数错误：参数不合法 | JSON 非法、缺 job_id/sample_id/file_names、数组长度不匹配、两种传图方式并存或都缺失、`product_type` 非字符串、`length` 为负数/非整数、配置字段非法 |
-| -1003 | 参数错误：图片名称错误 | 文件名空白、含非法字符（白名单：字母数字下划线点空格横线）、扩展名不在 jpg/jpeg/png/bmp/tif/tiff、relative_dir 越界 |
+| -1002 | 参数错误：参数不合法 | JSON 非法、缺 job_id/sample_id/file_names、数组长度不匹配、两种传图方式并存或都缺失、`product_type` 非字符串且非整数、`length` 为负数/非整数、配置字段非法 |
+| -1003 | 参数错误：图片名称错误 | 文件名空白、含非法字符（白名单：字母数字下划线点空格横线）、扩展名不在 jpg/jpeg/png/bmp/tif/tiff、相对 `relative_dir` 越界 |
 | -1004 | 参数错误：图片数据不存在 | base64 含非法字符/解码失败/为空、单图超过 128MB 或解码后超过 3000 万像素、图片字节无法解码、共享盘文件不存在或不可读 |
 
 ## 9. C# 对接参考
