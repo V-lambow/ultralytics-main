@@ -61,6 +61,7 @@ def useFakeModels(monkeypatch, aliases, workpieces=None, default=None, block_tag
             workpieces=workpieces or {},
             interval_error=None,
             block_tags=set(block_tags or ()),
+            count_labels=server.kDefaultCountLabels,
         ),
     )
     return models
@@ -244,6 +245,7 @@ def testLoadConfigDefaults():
     assert cfg.models == {"default": {"path": None, "conf": 0.25}}
     assert cfg.interval_error is None
     assert cfg.block_tags == set()
+    assert cfg.count_labels == ("sticker", "bad_sticker")
 
 
 def testLoadConfigRejectsMissingModelPath():
@@ -315,6 +317,32 @@ def testLoadConfigBlockTags():
 def testLoadConfigBlockTagsDefaultEmpty():
     writeConfig({"models": {"default": {"path": None}}})
     assert server.loadConfig().block_tags == set()
+
+
+def testLoadConfigCountLabelsDefault():
+    writeConfig({"models": {"default": {"path": None}}})
+    assert server.loadConfig().count_labels == ("sticker", "bad_sticker")
+
+
+def testLoadConfigCountLabels():
+    writeConfig({"models": {"default": {"path": None}}, "count_labels": ["sticker", "ink"]})
+    assert server.loadConfig().count_labels == ("sticker", "ink")
+
+
+@pytest.mark.parametrize(
+    ("labels", "match"),
+    [
+        ("sticker", "count_labels must be a non-empty json array"),
+        ([], "count_labels must be a non-empty json array"),
+        ([""], "entries must be non-empty strings"),
+        ([1], "entries must be non-empty strings"),
+        (["sticker", "sticker"], "lists 'sticker' more than once"),
+    ],
+)
+def testLoadConfigRejectsBadCountLabels(labels, match):
+    writeConfig({"models": {"default": {"path": None}}, "count_labels": labels})
+    with pytest.raises(SystemExit, match=match):
+        server.loadConfig()
 
 
 @pytest.mark.parametrize(
@@ -510,8 +538,12 @@ def target(code, box, score=0.9):
     }
 
 
-def useChecks(monkeypatch, interval=None):
-    monkeypatch.setattr(server, "g_config", SimpleNamespace(interval_error=interval))
+def useChecks(monkeypatch, interval=None, labels=None):
+    monkeypatch.setattr(
+        server,
+        "g_config",
+        SimpleNamespace(interval_error=interval, count_labels=labels or server.kDefaultCountLabels),
+    )
 
 
 def testBoxIntervalEdgeDistUsesNearestEdges():
@@ -556,11 +588,27 @@ def testApplyChecksStickerMissingAppendsDefectWithCount(monkeypatch):
     assert defects[-1]["length"] == 1
 
 
-def testApplyChecksStickerCountDisabledWhenExpectedIsNone(monkeypatch):
+def testApplyChecksCountDisabledWhenExpectedIsNone(monkeypatch):
     useChecks(monkeypatch)
     defects = [target("ink", [0, 0, 1, 1])]
     server.applyChecks(defects, "a.jpg", None)
     assert [d["code"] for d in defects] == ["ink"]
+
+
+def testApplyChecksCountUsesConfiguredLabels(monkeypatch):
+    useChecks(monkeypatch, labels=("ink", "glue"))
+    defects = [target("glue", [0, 0, 1, 1]), target("sticker", [2, 2, 3, 3])]
+    server.applyChecks(defects, "a.jpg", 2)
+    # sticker is no longer counted when count_labels omits it.
+    assert [d["code"] for d in defects] == ["glue", "sticker", "missing_sticker"]
+    assert defects[-1]["length"] == 1
+
+
+def testApplyChecksCountSingleLabel(monkeypatch):
+    useChecks(monkeypatch, labels=("sticker",))
+    defects = [target("sticker", [0, 0, 1, 1]), target("bad_sticker", [2, 2, 3, 3])]
+    server.applyChecks(defects, "a.jpg", 1)
+    assert [d["code"] for d in defects] == ["sticker", "bad_sticker"]
 
 
 def testApplyChecksIntervalEdgeDistOutOfRangeCarriesBothTargets(monkeypatch):

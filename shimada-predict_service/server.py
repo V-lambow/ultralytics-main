@@ -41,7 +41,8 @@ kLogRetention = 30
 kLogFilePattern = re.compile(r"^\d{8}\.log$")
 kIntervalErrorCode = "interval_error"
 kBlockTagsKey = "block_tags"
-kStickerCodes = ("sticker", "bad_sticker")
+kCountLabelsKey = "count_labels"
+kDefaultCountLabels = ("sticker", "bad_sticker")
 kOverStickerCode = "over_sticker"
 kMissingStickerCode = "missing_sticker"
 
@@ -56,6 +57,7 @@ kDefaultConfig = {
     "share_root": "./shared",
     kIntervalErrorCode: None,
     kBlockTagsKey: [],
+    kCountLabelsKey: list(kDefaultCountLabels),
 }
 
 g_config = None
@@ -412,13 +414,14 @@ def intervalErrorDefect(targetA, targetB):
 
 def applyChecks(defects, fileName, expectedCount):
     """Append sticker count and interval defects based on one image's merged model output."""
+    countLabels = g_config.count_labels
     if expectedCount is not None:
-        count = sum(1 for d in defects if d.get("code") in kStickerCodes)
+        count = sum(1 for d in defects if d.get("code") in countLabels)
         if count != expectedCount:
             code = kOverStickerCode if count > expectedCount else kMissingStickerCode
             logLine(
                 f"[CHECK] [错误] [ng] file={fileName} {code} count={count} expected={expectedCount} "
-                f"labels={','.join(kStickerCodes)}"
+                f"labels={','.join(countLabels)}"
             )
             defects.append(stickerCountDefect(code, count))
     intervalRule = g_config.interval_error
@@ -588,6 +591,7 @@ class Config:
         share_root,
         interval_error,
         block_tags,
+        count_labels,
     ):
         self.host = host
         self.port = port
@@ -599,6 +603,7 @@ class Config:
         self.share_root = share_root
         self.interval_error = interval_error
         self.block_tags = block_tags
+        self.count_labels = count_labels
 
 
 def loadModels(path, models):
@@ -707,6 +712,20 @@ def loadBlockTags(path, tags):
     return set(loaded)
 
 
+def loadCountLabels(path, labels):
+    """Validate count_labels, the defect codes whose occurrences are compared with request.length."""
+    if not isinstance(labels, list) or not labels:
+        raise SystemExit(f"config file {path}: {kCountLabelsKey} must be a non-empty json array of defect codes")
+    loaded = []
+    for label in labels:
+        if not isinstance(label, str) or not label.strip():
+            raise SystemExit(f"config file {path}: {kCountLabelsKey} entries must be non-empty strings")
+        if label in loaded:
+            raise SystemExit(f"config file {path}: {kCountLabelsKey} lists {label!r} more than once")
+        loaded.append(label)
+    return tuple(loaded)
+
+
 def loadConfig():
     path = os.path.join(os.getcwd(), kConfigFileName)
     try:
@@ -750,6 +769,7 @@ def loadConfig():
         raise SystemExit(f"config file {path}: share_root must be a non-empty string")
     intervalError = loadIntervalRule(path, cfg[kIntervalErrorCode])
     blockTags = loadBlockTags(path, cfg[kBlockTagsKey])
+    countLabels = loadCountLabels(path, cfg[kCountLabelsKey])
     return Config(
         host,
         port,
@@ -761,6 +781,7 @@ def loadConfig():
         shareRoot,
         intervalError,
         blockTags,
+        countLabels,
     )
 
 
@@ -796,7 +817,8 @@ def main():
         f"endpoint=http://{g_config.host}:{g_config.port}{g_config.endpoint} "
         f"default_model={g_config.default_model} device={g_config.device} "
         f"share_root={os.path.abspath(g_config.share_root)} "
-        f"block_tags={','.join(sorted(g_config.block_tags)) or '-'}"
+        f"block_tags={','.join(sorted(g_config.block_tags)) or '-'} "
+        f"count_labels={','.join(g_config.count_labels)}"
     )
     g_defaultModel = g_config.default_model
     g_models = buildModels(g_config)
@@ -810,7 +832,7 @@ def main():
             f"edgedistORcenterdist={intervalRule['edgedistORcenterdist']}"
         )
     logLine(
-        f"[CHECK] rule | sticker count | labels={','.join(kStickerCodes)} "
+        f"[CHECK] rule | sticker count | labels={','.join(g_config.count_labels)} "
         f"expected=request.length codes={kOverStickerCode}/{kMissingStickerCode}"
     )
     os.makedirs(g_config.share_root, exist_ok=True)

@@ -39,7 +39,7 @@ python server.py
 启动输出（同时写入 `log/YYYYMMDD.log`）：
 
 ```
-2026-11-23 11:38:28 [SERVICE] starting | config=D:\...\shimada-predict_service\config.json endpoint=http://127.0.0.1:9000/image_defect default_model=default device=None share_root=D:\...\shimada-predict_service\shared block_tags=-
+2026-11-23 11:38:28 [SERVICE] starting | config=D:\...\shimada-predict_service\config.json endpoint=http://127.0.0.1:9000/image_defect default_model=default device=None share_root=D:\...\shimada-predict_service\shared block_tags=- count_labels=sticker,bad_sticker
 2026-11-23 11:38:28 [MODEL] loaded | alias=default path=None engine=mock conf=0.25
 2026-11-23 11:38:28 [PRODUCT] A100 -> default
 2026-11-23 11:38:28 [CHECK] rule | sticker count | labels=sticker,bad_sticker expected=request.length codes=over_sticker/missing_sticker
@@ -110,6 +110,7 @@ defects     : 2
 | `interval_error` | object / null | `null` | 间距复检规则：`label_name` + `proper_interval: [min, max]` + `edgedistORcenterdist`（true=边缘间距，false=中心距），超出即追加 `interval_error` 缺陷 |
 | `share_root` | string | `"./shared"` | 共享盘根目录（客户端 `relative_dir` 相对路径的基准），启动时自动创建；**可写绝对路径或 UNC**（如 `D:\share`、`\\server\share`），相对路径按工作目录解析；客户端 `relative_dir` 若本身是绝对路径则直接使用，不再拼接 |
 | `block_tags` | array | `[]` | 不输出的缺陷类型：`results[]` 里 `code` 命中数组的元素直接丢弃；只影响输出，仍参与复检统计 |
+| `count_labels` | array | `["sticker", "bad_sticker"]` | 个数复检统计哪些缺陷类型：请求 `length` 与这些类型的**实际条数之和**比较；非空字符串数组、元素不可重复，写错启动即退出 |
 
 `models` 的每个条目：
 
@@ -131,7 +132,7 @@ defects     : 2
 
 型号来源是**请求字段 `product_type`**（JSON 字符串，或数字——数字会按文本匹配，`1` 等价于 `"1"`）：`resolveHandles(req)` 读取后查表；字段省略、为空或不在表内时回落 `default_model` 跑单模型，**不报错**。这样旧客户端（不带型号）仍可正常工作。
 
-**sticker 个数复检**由请求字段 `length` 驱动，不在 `config.json` 里配置：`length` 缺省或 `null` 时跳过；提供时要求 ≥0 整数。实际 `sticker` + `bad_sticker` 个数大于声明值追加 `over_sticker`，小于追加 `missing_sticker`，两条规则条目的 `length` 字段都填实际个数。
+**sticker 个数复检**的期望数量由请求字段 `length` 驱动，统计哪些标签由 `config.json` 的 `count_labels` 决定（默认 `["sticker", "bad_sticker"]`）：`length` 缺省或 `null` 时跳过；提供时要求 ≥0 整数。`count_labels` 中所有类别的实际条数之和大于声明值追加 `over_sticker`，小于追加 `missing_sticker`，两条规则条目的 `length` 字段都填实际个数。改成 `["ink"]` 就只数 `ink`。
 
 **间距复检规则**（可选，全局生效）：
 
@@ -175,6 +176,7 @@ defects     : 2
         "edgedistORcenterdist": true
     },
     "block_tags": [],
+    "count_labels": ["sticker", "bad_sticker"],
     "share_root": "./shared"
 }
 ```
@@ -201,7 +203,7 @@ defects     : 2
 
 保存后**重启** `python server.py` 才生效：配置只在启动时读一次，运行期不重读，请求里没有任何字段能覆盖这些设置。
 
-校验规则补充：`models` 为空、模型条目含未知键（如误写 `device`）、`default_model` 指向不存在的别名、`workpieces` 引用了不存在的别名或同一型号内重复、型号键含空白、`interval_error` / `block_tags` 字段不全或类型不对，都会启动即报错退出。
+校验规则补充：`models` 为空、模型条目含未知键（如误写 `device`）、`default_model` 指向不存在的别名、`workpieces` 引用了不存在的别名或同一型号内重复、型号键含空白、`interval_error` / `block_tags` / `count_labels` 字段不全或类型不对，都会启动即报错退出。
 
 ### 4.2 客户端 client.py
 
@@ -282,9 +284,9 @@ python server.py
 - 跑哪个模型由请求字段 **`product_type`** 决定：`workpieces` 把型号映射到 1~N 个别名，全部按顺序执行并合并结果。多个模型可以共存，启动日志会逐个列出。
 - `product_type` 缺失、为空或不在表内时回落 `default_model`（示例里是 `yolo11n`），因此不带型号的旧请求仍能正常单模型推理。
 - 检出框 `xyxy` 直接映射协议 `box`；类别名映射 `code`；置信度映射 `score`。
-- `area/length/volume` 目前是**框的占位值**（框面积/框长边），接入真实测量逻辑见 README §6；`over_sticker` / `missing_sticker` 的 `length` 例外，填实际 sticker+bad_sticker 个数。
+- `area/length/volume` 目前是**框的占位值**（框面积/框长边），接入真实测量逻辑见 README §6；`over_sticker` / `missing_sticker` 的 `length` 例外，填实际 `count_labels` 个数。
 - 无检出时 `results: []`，`error_code` 仍为 0 —— 这是正常业务结果。
-- sticker 个数复检由请求 `length` 驱动；`interval_error` 复检由配置驱动：`label_name` 写模型实际类别名（如 `sticker` / `ink`），`proper_interval` 是像素间距区间。
+- sticker 个数复检由请求 `length` 驱动、统计标签由 `count_labels` 配置；`interval_error` 复检由配置驱动：`label_name` 写模型实际类别名（如 `sticker` / `ink`），`proper_interval` 是像素间距区间。
 
 ## 7. 运行日志
 
@@ -396,7 +398,7 @@ var payload = new
 | 响应 -1001 `系统繁忙：并发请求过多` | 同时处理中的请求超过 8 个（`kMaxInflight`），服务端直接拒绝而不是排队；降低客户端并发、加重试退避，或按机器内存调大该常量 |
 | 响应 -1004 但图片看起来正常 | 单图超过 128MB（`kMaxImageBytes`）或解码后超过 3000 万像素（`kMaxImagePixels`）；看日志里的 `[IMG]` 行确认是 bytes 还是 pixels 超限 |
 | 改了代码但行为没变 | Windows 上两个实例可能同时占用 9000（`SO_REUSEADDR`），先确认没有残留 `python.exe` 再启动 |
-| `results` 里出现 `over_sticker` / `missing_sticker` | 请求 `length` 与该图实际 sticker+bad_sticker 个数不一致，不是推理错误（`error_code` 仍为 0）。看日志 `[CHECK]` 行确认实际数与声明数；不需要该检查就不传 `length` |
+| `results` 里出现 `over_sticker` / `missing_sticker` | 请求 `length` 与该图 `count_labels`（默认 sticker+bad_sticker）实际个数不一致，不是推理错误（`error_code` 仍为 0）。看日志 `[CHECK]` 行确认实际数与声明数；不需要该检查就不传 `length`，或调整 `count_labels` |
 | `results` 里出现 `interval_error` | 触发了 `config.json` 的间距复检规则，不是推理错误（`error_code` 仍为 0）。看日志 `[CHECK]` 行确认实际间距与允许区间，按工艺调整阈值，或把 `interval_error` 设为 `null` 关闭 |
 | 改复检阈值没生效 | 与 `models` / `workpieces` 一样只在启动时读一次，需重启 `python server.py`（`length` 是请求字段，不需要重启） |
 | 想看每次请求耗时 | 看 `log/YYYYMMDD.log` 里 `[RESP] ... elapsed=...ms`，或响应头 `X-Process-Ms` |
@@ -410,7 +412,7 @@ var payload = new
 |---|---|
 | `server.py` | 服务端（接口 + mock/YOLO 引擎 + `config.json` 加载） |
 | `client.py` | 测试客户端 |
-| `config.json` | 服务端唯一配置（工作目录下读取；`models` 别名表 + `workpieces` 配对表 + `interval_error` 间距规则 + `block_tags` 输出屏蔽 + `default_model`，无命令行参数） |
+| `config.json` | 服务端唯一配置（工作目录下读取；`models` 别名表 + `workpieces` 配对表 + `interval_error` 间距规则 + `block_tags` 输出屏蔽 + `count_labels` 计数标签 + `default_model`，无命令行参数） |
 | `examples/` | 报文示例：`request_base64.json`、`request_share_dir.json`、`response_success.json`、`response_failure.json`（仅对照用，运行时不读取） |
 | `requirements.txt` | 依赖：`pillow`（必装）、`ultralytics`（仅源码运行真实模型时需要；打包后的 exe 已内置） |
 | `tests/` | pytest 用例：请求校验、装图与大小限制、配置校验、型号路由、缺陷复检、日志保留 |

@@ -203,7 +203,7 @@ Connection: close
 | `pose_id` | string | 建议 | 位姿编号；缺省时响应回传 `""` |
 | `file_names` | string[] | 是 | 非空数组；每个元素仅是文件名（不含路径），需匹配白名单 `^[\w\-. ]+\.(jpg|jpeg|png|bmp|tif|tiff)$`（忽略大小写）；响应中按请求顺序回传 |
 | `product_type` | string \| int | 建议 | 型号；查 `config.json` 的 `workpieces` 表决定跑哪些模型（§4.6）。JSON 数字会按文本匹配（`1` 等价于 `"1"`）；省略、空串或不在表内时回落到 `default_model`，不报错 |
-| `length` | int | 否 | 客户端声明的 sticker 应有个数（≥0 的整数）；省略或 `null` 时跳过个数复检。声明值与 "sticker"+"bad_sticker" 实际数不一致时追加 `over_sticker` / `missing_sticker`（§4.8） |
+| `length` | int | 否 | 客户端声明的 sticker 应有个数（≥0 的整数）；省略或 `null` 时跳过个数复检。声明值与 `count_labels`（配置，默认 `["sticker","bad_sticker"]`）实际数不一致时追加 `over_sticker` / `missing_sticker`（§4.8） |
 | `images_base64` | string[] | 二选一 | 与 `file_names` **等长且一一对应**；标准 Base64 文本（建议含 padding）；空串按 -1004 处理；**显式传 `null` 等价于不传**，表示走 `relative_dir` |
 | `relative_dir` | string | 二选一 | 图片目录：相对路径按服务端 `share_root` 拼接（含 `..` 越界 → -1003）；**绝对路径（含 UNC）直接用**，不再与 `share_root` 拼接；与 `images_base64`（非 `null`）互斥，并存 → -1002；两者都不给 → -1002 |
 | `ext_params` | object | 否 | 业务扩展参数，服务端不解析、不回传 |
@@ -241,7 +241,7 @@ results 条目：
 | `code` | string | 缺陷类别码（mock：ZM/HS/QJ/WS；yolo：模型类别名） |
 | `score` | float | 置信度 0~1，4 位小数 |
 | `area` | int | 缺陷面积 px²（当前 = 框面积） |
-| `length` | int | 检测条目 = 缺陷框长边 px；`over_sticker` / `missing_sticker` 条目 = 实际 sticker+bad_sticker 个数 |
+| `length` | int | 检测条目 = 缺陷框长边 px；`over_sticker` / `missing_sticker` 条目 = 实际 `count_labels` 个数 |
 | `volume` | int | 缺陷体积（当前 = area 占位） |
 | `box` | int[4] | `[左顶点X, 左顶点Y, 右顶点X, 右顶点Y]` 像素坐标（即 x1,y1,x2,y2） |
 | `polygon` / `defect_raw` | array | 检测条目恒空（预留，分割模型可填）；`interval_error` 的 `defect_raw` 存放两个超范围目标 |
@@ -290,7 +290,7 @@ results 条目：
 shimada-predict_service/
 ├── server.py        # 服务端程序（接口 + mock/YOLO 推理引擎 + config.json 加载）
 ├── client.py        # 测试客户端程序（生成图 / 两种请求 / 错误码用例）
-├── config.json      # 服务端唯一配置来源（工作目录下读取，无命令行参数；models + workpieces + interval_error + block_tags）
+├── config.json      # 服务端唯一配置来源（工作目录下读取，无命令行参数；models + workpieces + interval_error + block_tags + count_labels）
 ├── examples/        # 报文示例（仅文档用途，运行时不读取）
 │   ├── request_base64.json     # 请求：base64 传图
 │   ├── request_share_dir.json  # 请求：共享盘传图
@@ -326,7 +326,7 @@ shimada-predict_service/
 ```
 
 - 服务端线程模型：`ThreadingHTTPServer` 为每个连接开一个线程；**推理由全局锁 `g_inferLock` 串行化**（YOLO 模型非线程安全，且产线推理通常单卡；多模型共用同一张卡时也必须串行）。
-- 服务端全局状态：`g_config`（`config.json` 解析结果，含 `models`、`workpieces` 两张表、`interval_error` 与 `block_tags`）、`g_models`（别名 → 引擎实例，每个实例带 `.alias`）、`g_defaultModel`、`g_inferLock`。
+- 服务端全局状态：`g_config`（`config.json` 解析结果，含 `models`、`workpieces` 两张表、`interval_error`、`block_tags` 与 `count_labels`）、`g_models`（别名 → 引擎实例，每个实例带 `.alias`）、`g_defaultModel`、`g_inferLock`。
 - 启动时按 `models` 逐个构建引擎并常驻（`path: null` → `MockEngine`，否则 `YoloEngine`）。请求不带模型字段：读取 `product_type` → `workpieces` 查表 → 得到 1~N 个引擎句柄；缺失或不在表内时回落 `default_model` 单模型。
 - `workpieces` 是 `product_type` → 别名数组的**配对表**：全部模型仍然启动即加载，该表只供业务逻辑用 `productModels(product_type)` 查出该型号要调用哪些引擎句柄。
 
@@ -350,7 +350,7 @@ shimada-predict_service/
 | `kDefaultModelConf` = 0.25 | 模型条目未写 `conf` 时的默认置信度阈值 |
 | `kLogDirName` = `"log"` / `kLogRetention` = 30 | 日志目录名（工作目录下）与保留的日志文件个数上限 |
 | `kLogFilePattern` | 日志文件名正则 `^\d{8}\.log$`，只有按日期命名的文件参与保留计数与清理 |
-| `kStickerCodes` / `kOverStickerCode` / `kMissingStickerCode` | sticker 计数复检：参与计数的类别 `("sticker", "bad_sticker")` 与生成的 `"over_sticker"` / `"missing_sticker"` |
+| `kCountLabelsKey` / `kDefaultCountLabels` / `kOverStickerCode` / `kMissingStickerCode` | sticker 计数复检：配置键 `count_labels`（缺省 `("sticker","bad_sticker")`）与生成的 `"over_sticker"` / `"missing_sticker"` |
 | `kIntervalErrorCode` | 间距复检生成的 `results[].code`：`"interval_error"` |
 | `boxInterval(boxA, boxB, useEdgeDist)` | 两框间距：`useEdgeDist=true` 取最近边缘间距（重叠为 0），`false` 取中心点欧氏距离，单位像素 |
 | `applyChecks(defects, fileName, expectedCount)` | 按图复检入口：按 `expectedCount` 追加 sticker 个数缺陷、按配置追加 `interval_error`，并写 `[CHECK]` 日志，见 §4.8 |
@@ -444,16 +444,16 @@ do_POST
 
 ### 4.5 启动流程（`main`）
 
-1. `loadConfig` 从**工作目录**读取 `config.json`（`os.getcwd()`），用 `kDefaultConfig` 补齐缺省键，校验未知键与各字段类型/范围（含 `interval_error` 与 `block_tags`）；任一项不合法即打印原因并以退出码 1 结束，**端口不会被打开**。
+1. `loadConfig` 从**工作目录**读取 `config.json`（`os.getcwd()`），用 `kDefaultConfig` 补齐缺省键，校验未知键与各字段类型/范围（含 `interval_error`、`block_tags` 与 `count_labels`）；任一项不合法即打印原因并以退出码 1 结束，**端口不会被打开**。
 2. `loadModels` 逐个校验 `models`：别名需匹配 `^[A-Za-z0-9_.-]{1,64}$`、条目只允许 `path`/`conf` 两个键、`path` 为 `null`（mock）或**已存在的本地文件**（不存在即退出，避免 ultralytics 触发联网下载）、`conf` ∈ [0, 1]（缺省 0.25）；`default_model` 缺省时仅在**只有一个模型**时自动取它，多个模型必须显式指定。
 3. `loadWorkpieces` 校验 `workpieces`：键匹配 `^\S{1,64}$`、值是非空数组、数组元素必须是 `models` 里已存在的别名且同一型号内不重复；空表 `{}` 合法。
-4. `loadIntervalRule` / `loadBlockTags` 校验 `interval_error` 与 `block_tags`（字段齐全、类型正确、非空数组且无重复）；`interval_error: null` 表示关闭间距复检，`block_tags: []` 表示不屏蔽任何类别。
+4. `loadIntervalRule` / `loadBlockTags` / `loadCountLabels` 校验 `interval_error`、`block_tags` 与 `count_labels`（字段齐全、类型正确、数组非空且无重复）；`interval_error: null` 表示关闭间距复检，`block_tags: []` 表示不屏蔽任何类别，`count_labels` 缺省 `["sticker", "bad_sticker"]`。
 5. `buildModels` 按别名构建引擎：`path` 为 `null` → `MockEngine(alias)`，否则 `YoloEngine(alias, path, device, conf)`（此时才 import ultralytics 并加载权重，fail-fast）。yolo 模型紧接着 `warmup()` 跑一张 640×640 黑图，把首次推理开销（权重初始化/编译/显存分配）压到启动阶段；warmup 失败同样以退出码 1 结束。配对表不参与这一步，所有别名一律加载。
 6. `os.makedirs(share_root, exist_ok=True)` 保证共享根存在。
-7. `ThreadingHTTPServer((host, port), DefectHandler)` 启动，通过 `logLine` 输出 config / endpoint / default / 每个 model / 每个 product_type / share root / block_tags（见 §4.7）。
+7. `ThreadingHTTPServer((host, port), DefectHandler)` 启动，通过 `logLine` 输出 config / endpoint / default / 每个 model / 每个 product_type / share root / block_tags / count_labels（见 §4.7）。
 8. `serve_forever()`；`Ctrl+C` 优雅退出（`server_close()`）。
 
-配置在启动时读一次，运行期不重读：改 `models`（增删模型、换权重、改 conf）、`workpieces`（改配对）、`interval_error` / `block_tags`（改复检阈值或输出屏蔽）或 `host / port / endpoint / device / share_root` 都必须重启服务才生效，请求里没有任何字段能覆盖它们。
+配置在启动时读一次，运行期不重读：改 `models`（增删模型、换权重、改 conf）、`workpieces`（改配对）、`interval_error` / `block_tags` / `count_labels`（改复检阈值、输出屏蔽或计数标签）或 `host / port / endpoint / device / share_root` 都必须重启服务才生效，请求里没有任何字段能覆盖它们。
 
 ### 4.6 型号 → 模型配对表（`workpieces`）
 
@@ -499,7 +499,7 @@ do_POST
 `[RESP]` 里的 `product` / `models` 来自 `resolveHandles` 的实际路由结果（回落时是 `product=- models=<default_model>`，未知型号保留原值），`defects` 按 `code` 聚合计数，无缺陷时为 `defects=-`。早于 body 解析就返回的错误（路径 404、body 超限、非法 JSON、GET 误访问）只有 `[错误] [ng]` 及原因，没有三个 id；并发闸门拒绝的请求带完整三个 id，`error_msg` 为系统繁忙。
 
 ```
-2026-11-23 11:38:28 [SERVICE] starting | config=D:\svc\config.json endpoint=http://127.0.0.1:9000/image_defect default_model=fd_v3 device=None share_root=D:\svc\shared block_tags=-
+2026-11-23 11:38:28 [SERVICE] starting | config=D:\svc\config.json endpoint=http://127.0.0.1:9000/image_defect default_model=fd_v3 device=None share_root=D:\svc\shared block_tags=- count_labels=sticker,bad_sticker
 2026-11-23 11:38:28 [MODEL] loaded | alias=fd_v3 path=D:\svc\models\fd_v3.pt engine=yolo conf=0.35
 2026-11-23 11:38:29 [MODEL] warmup | alias=fd_v3 elapsed=1820.4ms
 2026-11-23 11:38:29 [PRODUCT] A100 -> fd_v3
@@ -517,16 +517,18 @@ do_POST
 
 每张图的所有模型结果合并后、写响应之前由 `applyChecks(defects, fileName, expectedCount)` 复检。两类规则互相独立、全局生效。
 
-**sticker 个数（由请求 `length` 驱动，不读配置）**
+**sticker 个数（期望数量由请求 `length` 驱动，参与计数的标签由 `count_labels` 配置）**
 
 ```json
+"count_labels": ["sticker", "bad_sticker"],
 "length": 49
 ```
 
-- 参与计数的类别固定为 `sticker` + `bad_sticker`（精确匹配 `results[].code`，区分大小写），两类合计为实际个数。
+- 参与计数的类别来自 `config.json` 的 `count_labels`（默认 `["sticker", "bad_sticker"]`），与 `results[].code` 精确匹配、区分大小写；数组内所有类别合计为实际个数。
+- `count_labels` 必须是**非空字符串数组**、元素不重复，否则启动报错退出；改成 `["ink"]` 就只数 `ink`。
 - `length` 可缺省或为 `null`：此时跳过个数复检。提供了就必须是 ≥0 的整数，否则 `validateRequest` 返回 -1002。
 - 实际个数 **大于** `length` → 追加一条 `code="over_sticker"`；**小于** → 追加一条 `code="missing_sticker"`；**相等** → 不追加。
-- 该条目的 `length` 字段填**实际 sticker+bad_sticker 个数**；`score=1.0`、`area/volume=0`、`box/polygon/defect_raw=[]`（无区域）。
+- 该条目的 `length` 字段填**实际个数**；`score=1.0`、`area/volume=0`、`box/polygon/defect_raw=[]`（无区域）。
 - 多图逐张独立判定：每张图分别按该图的检出数对比同一个 `length`，不跨图累计。
 
 **间距（`config.json` 的 `interval_error`，可选）**
@@ -563,7 +565,7 @@ do_POST
 | `block_tags` | array | `[]` | 不输出的缺陷类型列表，元素与 `results[].code` 精确匹配（区分大小写） |
 
 - 执行位置：`applyChecks` 之后、补 `file_name` 之前，`results` 里 `code` 命中的条目直接丢弃；`data.results` 与 `[RESP] defects=` 统计都只剩未屏蔽的条目。
-- **只影响输出，不影响复检**：被屏蔽的类别仍参与 sticker 个数与 `interval_error` 统计。如果连复检也要忽略它，请修改 `interval_error.label_name` 或把规则置 `null`；sticker 计数规则固定，无法通过屏蔽跳过。
+- **只影响输出，不影响复检**：被屏蔽的类别仍参与 `count_labels` 个数统计与 `interval_error` 统计。如果连复检也要忽略它，请修改 `count_labels`、`interval_error.label_name` 或把规则置 `null`；单靠 `block_tags` 无法跳过统计。
 - 规则生成的 `over_sticker` / `missing_sticker` / `interval_error` 同样可以被屏蔽（写进数组即可）。
 - 校验：必须是字符串数组、元素非空、不允许重复，否则启动报错退出；启动日志带 `block_tags=ink,glue`（空数组打印 `-`）。
 - 典型用法：模型有稳定误检的类别（如背景纹理被判成 `ink`），不想让它出现在 `results` 里，也不想改模型。
