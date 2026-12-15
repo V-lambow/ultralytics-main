@@ -78,7 +78,7 @@
 | `ext_params` 不回传 | 协议响应结构无此字段，服务端仅接收、不校验内容、不回传。 |
 | 双程序各自持有一份错误码常量 | 换取 `client.py` 可脱离 `server.py` 独立分发给对接方；常量表改动时两边需同步。 |
 | `workpieces` 配对表 | `product_type` → 模型别名数组，作为服务端"请求型号 → 模型"的路由依据（`productModels()`），不参与模型加载、也不改变协议字段；不在表内的型号回落到 `default_model`。 |
-| 规则型缺陷 | 推理后按图复检：`interval_error` 检查间距，`request.length` 检查 sticker 个数。个数超出声明值追加 `code=over_sticker`，少于声明值追加 `code=missing_sticker`，两条规则型条目的 `length` 字段携带实际 sticker+bad_sticker 个数；间距缺陷 `box` 为超范围两目标的外接框、`defect_raw` 给出两个目标各自的 `box`。只追加结果，不改 `error_code`（见 §4.8）。 |
+| 规则型缺陷 | 推理后按图复检：`interval_error` 检查间距，`request.length` 检查 sticker 个数。个数超出声明值追加 `code=over_sticker`，少于声明值追加 `code=missing_sticker`，两条规则型条目的 `length` 字段携带实际 `count_labels` 个数；间距缺陷 `box` 为超范围两目标的外接框、`defect_raw` 给出两个目标各自的 `box`。只追加结果，不改 `error_code`（见 §4.8）。 |
 | `error_msg` 中文文案 | 与协议错误码表原文一致；`error_code` 才是对接方应判断的字段。 |
 
 ---
@@ -524,7 +524,7 @@ do_POST
 "length": 49
 ```
 
-- 参与计数的类别来自 `config.json` 的 `count_labels`（默认 `["sticker", "bad_sticker"]`），与 `results[].code` 精确匹配、区分大小写；数组内所有类别合计为实际个数。
+- 参与计数的类别来自 `config.json` 的 `count_labels`（默认 `["sticker", "bad_sticker"]`，见 §4.10），与 `results[].code` 精确匹配、区分大小写；数组内所有类别合计为实际个数。
 - `count_labels` 必须是**非空字符串数组**、元素不重复，否则启动报错退出；改成 `["ink"]` 就只数 `ink`。
 - `length` 可缺省或为 `null`：此时跳过个数复检。提供了就必须是 ≥0 的整数，否则 `validateRequest` 返回 -1002。
 - 实际个数 **大于** `length` → 追加一条 `code="over_sticker"`；**小于** → 追加一条 `code="missing_sticker"`；**相等** → 不追加。
@@ -569,6 +569,22 @@ do_POST
 - 规则生成的 `over_sticker` / `missing_sticker` / `interval_error` 同样可以被屏蔽（写进数组即可）。
 - 校验：必须是字符串数组、元素非空、不允许重复，否则启动报错退出；启动日志带 `block_tags=ink,glue`（空数组打印 `-`）。
 - 典型用法：模型有稳定误检的类别（如背景纹理被判成 `ink`），不想让它出现在 `results` 里，也不想改模型。
+
+### 4.10 计数标签（`count_labels`）
+
+```json
+"count_labels": ["sticker", "bad_sticker"]
+```
+
+| 键 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `count_labels` | array | `["sticker", "bad_sticker"]` | 个数复检统计的缺陷类型列表，元素与 `results[].code` 精确匹配（区分大小写） |
+
+- 作用：请求带 `length` 时，统计 `results` 里 `code` 命中该数组的条目总数，与实际数比较后决定是否追加 `over_sticker` / `missing_sticker`；不传 `length` 时整段跳过，该配置无效果。
+- 默认值等价于旧行为（sticker + bad_sticker 合计），写在 `kDefaultConfig` 里，缺省该键即用默认值。
+- 校验：必须是**非空**的字符串数组、元素非空、不允许重复，否则启动报错退出；启动日志带 `count_labels=sticker,bad_sticker`。
+- 与 `block_tags` 独立：屏蔽一个类别只影响输出，它仍然计入个数；要让某个类别既不输出也不计数，把它同时写进 `block_tags`、并从 `count_labels` 里删掉。
+- 改完需重启服务；`length` 仍是请求字段，不受影响。
 
 ---
 
