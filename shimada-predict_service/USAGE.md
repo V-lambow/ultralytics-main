@@ -115,7 +115,7 @@ defects     : 2
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `path` | string / null | 必填 | ultralytics `*.pt` 权重路径或模型名；**`null` = 该别名使用 mock 引擎** |
+| `path` | string / null | 必填 | ultralytics `*.pt` 权重**文件的本地路径**（绝对路径或相对工作目录）；文件必须已存在，否则启动即退出——服务不联网下载；**`null` = 该别名使用 mock 引擎** |
 | `conf` | number | `0.25` | 该模型的置信度阈值，0~1；mock 引擎忽略此值 |
 
 别名限制为 `^[A-Za-z0-9_.-]{1,64}$`（会进日志，所以不允许中文/空格/引号）。
@@ -268,7 +268,7 @@ python client.py send-path --dir demo --files S00001_C01_P01_L0_20260211103015.j
 {
     "device": 0,
     "models": {
-        "yolo11n": { "path": "yolo11n.pt", "conf": 0.3 }
+        "yolo11n": { "path": "D:\\svc\\models\\yolo11n.pt", "conf": 0.3 }
     },
     "default_model": "yolo11n"
 }
@@ -278,7 +278,7 @@ python client.py send-path --dir demo --files S00001_C01_P01_L0_20260211103015.j
 python server.py
 ```
 
-- 启动时**一次性加载全部别名**（fail-fast）：首次运行会自动下载 `yolo11n.pt`；任一权重路径写错/下载失败会在启动阶段就崩（进程不监听端口）。
+- 启动时**一次性加载全部别名**（fail-fast）：`path` 必须是**已存在的本地权重文件**（服务不联网下载），路径写错会在启动阶段直接退出并提示实际解析到的绝对路径，进程不会监听端口。
 - 跑哪个模型由请求字段 **`product_type`** 决定：`workpieces` 把型号映射到 1~N 个别名，全部按顺序执行并合并结果。多个模型可以共存，启动日志会逐个列出。
 - `product_type` 缺失、为空或不在表内时回落 `default_model`（示例里是 `yolo11n`），因此不带型号的旧请求仍能正常单模型推理。
 - 检出框 `xyxy` 直接映射协议 `box`；类别名映射 `code`；置信度映射 `score`。
@@ -385,6 +385,8 @@ var payload = new
 | 启动即退出：`config file not found` | 工作目录不对（`config.json` 只从 `os.getcwd()` 读，不按脚本所在目录找）；`cd` 到 `shimada_predict_service` 再启动 |
 | 启动即退出：`has unknown keys ['modle']` | 键名拼错，按提示里给出的允许键列表改 |
 | 启动即退出：`default_model is required` | `models` 里有多个别名却没写 `default_model`，补一个（只有一个模型时才允许省略） |
+| 启动即退出：`model 'x' weights not found: ...` | `path` 指向的权重文件在这台机器上不存在（常见于把开发机的路径或单写文件名抄过去）。把 `.pt` 放到提示的绝对路径，或改 `path`；服务不会联网下载权重 |
+| 启动崩溃：`AttributeError: module 'backports.zstd' has no attribute 'ZstdError'` | 旧包 + 权重路径在本机不存在，ultralytics 转去 GitHub 下载时在残缺的 `backports.zstd` 上崩溃。升级到含权重存在性校验的新包，并确认 `_internal` 是干净解压（先删旧 `server` 目录再解压） |
 | 启动即退出：`model 'x' has unknown keys ['device']` | `device` 是全局统一配置，不能写在模型条目里；模型条目只允许 `path` / `conf` |
 | 启动即退出：`product_type 'X' references unknown model alias ...` | `workpieces` 里引用的别名必须在 `models` 中存在（区分大小写） |
 | 启动即退出：`product_type 'X' lists the same model alias more than once` | 同一型号下不要重复写同一个别名 |

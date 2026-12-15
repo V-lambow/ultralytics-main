@@ -616,8 +616,14 @@ def loadModels(path, models):
                 f"config file {path}: model {alias!r} has unknown keys {unknown}, allowed: ['conf', 'path']"
             )
         modelPath = entry.get("path")
-        if modelPath is not None and (not isinstance(modelPath, str) or not modelPath.strip()):
-            raise SystemExit(f"config file {path}: model {alias!r} path must be null or a non-empty string")
+        if modelPath is not None:
+            if not isinstance(modelPath, str) or not modelPath.strip():
+                raise SystemExit(f"config file {path}: model {alias!r} path must be null or a non-empty string")
+            if not os.path.isfile(modelPath):
+                raise SystemExit(
+                    f"config file {path}: model {alias!r} weights not found: {os.path.abspath(modelPath)}; "
+                    "copy the .pt file there or set path to null to use the mock engine"
+                )
         conf = entry.get("conf", kDefaultModelConf)
         if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not 0.0 <= conf <= 1.0:
             raise SystemExit(f"config file {path}: model {alias!r} conf must be a number in 0..1")

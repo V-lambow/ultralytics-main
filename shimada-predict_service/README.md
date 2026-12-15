@@ -445,7 +445,7 @@ do_POST
 ### 4.5 启动流程（`main`）
 
 1. `loadConfig` 从**工作目录**读取 `config.json`（`os.getcwd()`），用 `kDefaultConfig` 补齐缺省键，校验未知键与各字段类型/范围（含 `interval_error` 与 `block_tags`）；任一项不合法即打印原因并以退出码 1 结束，**端口不会被打开**。
-2. `loadModels` 逐个校验 `models`：别名需匹配 `^[A-Za-z0-9_.-]{1,64}$`、条目只允许 `path`/`conf` 两个键、`path` 为 `null`（mock）或非空字符串、`conf` ∈ [0, 1]（缺省 0.25）；`default_model` 缺省时仅在**只有一个模型**时自动取它，多个模型必须显式指定。
+2. `loadModels` 逐个校验 `models`：别名需匹配 `^[A-Za-z0-9_.-]{1,64}$`、条目只允许 `path`/`conf` 两个键、`path` 为 `null`（mock）或**已存在的本地文件**（不存在即退出，避免 ultralytics 触发联网下载）、`conf` ∈ [0, 1]（缺省 0.25）；`default_model` 缺省时仅在**只有一个模型**时自动取它，多个模型必须显式指定。
 3. `loadWorkpieces` 校验 `workpieces`：键匹配 `^\S{1,64}$`、值是非空数组、数组元素必须是 `models` 里已存在的别名且同一型号内不重复；空表 `{}` 合法。
 4. `loadIntervalRule` / `loadBlockTags` 校验 `interval_error` 与 `block_tags`（字段齐全、类型正确、非空数组且无重复）；`interval_error: null` 表示关闭间距复检，`block_tags: []` 表示不屏蔽任何类别。
 5. `buildModels` 按别名构建引擎：`path` 为 `null` → `MockEngine(alias)`，否则 `YoloEngine(alias, path, device, conf)`（此时才 import ultralytics 并加载权重，fail-fast）。yolo 模型紧接着 `warmup()` 跑一张 640×640 黑图，把首次推理开销（权重初始化/编译/显存分配）压到启动阶段；warmup 失败同样以退出码 1 结束。配对表不参与这一步，所有别名一律加载。

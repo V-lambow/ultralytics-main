@@ -246,6 +246,18 @@ def testLoadConfigDefaults():
     assert cfg.block_tags == set()
 
 
+def testLoadConfigRejectsMissingModelPath():
+    writeConfig({"models": {"default": {"path": "definitely_missing.pt"}}})
+    with pytest.raises(SystemExit, match="weights not found"):
+        server.loadConfig()
+
+
+def testLoadConfigAcceptsExistingModelPath():
+    Path("best.pt").write_bytes(b"x")
+    writeConfig({"models": {"default": {"path": "best.pt"}}})
+    assert server.loadConfig().models["default"]["path"] == "best.pt"
+
+
 def testLoadConfigAutoDefaultModelOnlyWithSingleModel():
     writeConfig({"models": {"a": {"path": None}, "b": {"path": None}}})
     with pytest.raises(SystemExit, match="default_model is required"):
